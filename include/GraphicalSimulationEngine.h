@@ -27,6 +27,7 @@ struct SimStation {
 };
 
 struct SimStop {
+    std::string waitNotes;
     bool pass, suspended;
     int plannedArrival, plannedDeparture, plannedTrack;
     int commercialMinutes;
@@ -106,7 +107,7 @@ public:
     TrainStatus status(int trainIndex, double minute) const;
     int stopDelay(const SimTrain& train, int stop) const;
     int addedWait(const SimTrain& train, int stop) const;
-    std::string waitReason(int trainIndex, int stop, int reference, bool longForm) const;
+    std::string waitReason(int trainIndex, int stop) const;
 
     bool stationClosed(int id, double minute) const;
     bool blockClosed(int a, int b, double minute) const;

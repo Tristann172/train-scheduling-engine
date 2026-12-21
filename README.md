@@ -11,11 +11,11 @@
 - `MinHeap<T, Comparator>` is a manually allocated, doubling binary heap. It orders
   schedule events in `O(log E)` per insertion/removal and exposes the next event
   in `O(1)`.
-- The scheduler queues station-track and single-track-block occupancy intervals,
-  processes them chronologically, and uses a custom open-addressed resource
-  table. Schedule changes increment a train revision and enqueue only that
-  train's updated events. Older heap entries and resource reservations are
-  skipped using lazy revision checks; the event heap is not rebuilt.
+- The scheduler scans station-track and block events in time order. Its
+  separate-chaining hash table stores the last accepted event per resource.
+  After a change it rebuilds the heap and repeats the scan, since a delay
+  may extend occupancy upstream. For E events, S stations and M restrictions,
+  a pass takes O(E log E + E(S + M)) expected time, plus track selection.
 
 The project does not use STL container classes for these structures. Dynamic
 arrays and linked nodes are owned and released by their respective classes.
@@ -94,7 +94,7 @@ Lịch thử ngày 21–22/12/2026 có 7 tàu đi qua 18 ga thực hiện các t
 | Ngừng đón khách | SE11 tại Ninh Bình | Thông qua lúc 11:10 |
 | Hai ray cùng bảo trì | TN13 tại Tam Kỳ | Chờ ở Đà Nẵng đến 10:40, vào Tam Kỳ lúc 12:00 |
 | Phong tỏa ga | SE17 tại Huế | Chờ ở Đông Hà, đến Huế lúc 18:30 |
-| Xung đột cùng chiều | TN11 và SE11 | TN11 chờ tại Hà Nội, xuất phát lúc 09:10 |
+| Xung đột cùng chiều | TN11 và SE11 | TN11 xuất phát lúc 08:20 sau SE11, cùng chạy trên đoạn Hà Nội – Phủ Lý |
 | Xung đột ngược chiều và ưu tiên | HH12 và SE17 | HH12 chờ SE17 đến Đà Nẵng, xuất phát lúc 21:20 |
 | Hành trình qua ngày | SE13 tại Tuy Hòa | Thông qua lúc 00:10 ngày 22/12 |
 | Chạy theo lịch | SE15 | Đến Đồng Hới lúc 22:55 đúng lịch |
@@ -125,13 +125,39 @@ và các mốc giờ; bản gốc được lưu với hậu tố `.before-direct
 Bộ lịch mới gồm 8 tàu và 11 khoảng hạn chế. Xem danh sách kịch bản, giờ dự kiến
 và kết quả sau điều phối tại [data/schedules/evaluation/README.md](data/schedules/evaluation/README.md).
 
-Sau khi biên dịch, có thể chọn thư mục dữ liệu riêng bằng tham số `--schedule`:
+### Chạy nối đuôi trên đường đơn
+
+- Hai tàu cùng chiều phải cách nhau ít nhất `TrainList::HEADWAY` (10 phút) ở cả
+  đầu và cuối khu gian. Tàu sau chờ thêm `max(0, vào_trước + 10 − vào_sau,
+  ra_trước + 10 − ra_sau)`. Thời gian chạy mỗi chặng vẫn giữ nguyên.
+  Với vận tốc đều trên mỗi chặng, chênh lệch thời điểm qua cùng một vị trí
+  biến thiên tuyến tính giữa hai đầu. Đây là giả định của mô phỏng.
+- Thứ tự ra trùng với thứ tự vào nên tàu cuối có giờ ra muộn nhất.
+  Tàu ngược chiều chỉ vào sau khi tàu cuối ra được 10 phút. Mỗi ray ga
+  vẫn phục vụ riêng từng tàu và có 10 phút đệm. Khi tranh ray hoặc ngược
+  chiều, hệ thống xét ưu tiên, giờ xuất phát gốc, rồi mã tàu để tránh vòng chờ.
+- Nếu lịch bỏ qua một ga, mô phỏng nội suy giờ qua ga theo lý trình, làm tròn
+  đến phút, kiểm tra ray chính và từng khu gian. Tàu chờ ở điểm trước có trong lịch.
+- Bộ điều phối lập kế hoạch ngoại tuyến, có thể dời cả chuyến ưu tiên thấp.
+  Sau `32 × (số sự kiện + số hạn chế + 1)` lần sửa mà chưa hội tụ, hệ thống
+  ghi cảnh báo và xếp tuần tự sau bảo trì. Cách này có thể tăng trễ và
+  không bảo đảm lịch tối ưu.
+
+Tại **Bản đồ mô phỏng → Miền Bắc**, xem lúc 08:40 ngày 22/12.
+Di chuột lên **Chờ thêm** trong **Tàu & lịch trình** để xem từng nguyên nhân.
+
+Sau khi biên dịch, tạo bản chạy riêng nếu chưa có.
+
 
 ```powershell
-.\bin\TrainScheduling.exe --schedule data/schedules/evaluation-parity-run
+if (!(Test-Path data/schedules/following-run)) {
+    New-Item -ItemType Directory data/schedules/following-run
+    Copy-Item data/schedules/evaluation/*.txt -Destination data/schedules/following-run
+}
+.\bin\TrainSchedulingFollowing.exe --schedule data/schedules/following-run
 ```
 
-Các tệp trong `evaluation-parity-run` được cập nhật khi thao tác, nên có thể lấy lại
+Các tệp trong `following-run` được cập nhật khi thao tác, nên có thể lấy lại
 bộ mẫu từ thư mục `evaluation` sau khi thoát ứng dụng.
 
 ## Biên dịch
@@ -141,7 +167,7 @@ Cần SFML 3.1 và C++17. Cấu trúc thư mục chính gồm `src/` (mã nguồ
 Với MinGW, có thể biên dịch trực tiếp:
 
 ```text
-g++ -std=c++17 src/main.cpp src/FileManager.cpp src/GraphicalSimulationEngine.cpp src/GuiMenu.cpp src/MapData.cpp src/StationList.cpp src/TrainList.cpp src/UiKit.cpp -Iinclude -IC:/SFML-3.1.0/include -LC:/SFML-3.1.0/lib -lsfml-graphics -lsfml-window -lsfml-system -o bin/TrainScheduling.exe
+g++ -std=c++17 src/main.cpp src/FileManager.cpp src/GraphicalSimulationEngine.cpp src/GuiMenu.cpp src/MapData.cpp src/StationList.cpp src/TrainList.cpp src/UiKit.cpp -Iinclude -IC:/SFML-3.1.0/include -LC:/SFML-3.1.0/lib -lsfml-graphics -lsfml-window -lsfml-system -o bin/TrainSchedulingFollowing.exe
 ```
 
 Hoặc dùng CMake 3.21+:
@@ -152,7 +178,16 @@ cmake --build build
 ```
 
 Chạy từ thư mục gốc của dự án để các đường dẫn dữ liệu và font được phân giải đúng.
-Với lệnh MinGW, chạy `.\bin\TrainScheduling.exe`; với CMake chạy
+Với lệnh MinGW, chạy `.\bin\TrainSchedulingFollowing.exe`; với CMake chạy
 `.\build\bin\TrainScheduling.exe`. CMake tự sao chép SFML DLL cạnh file chạy.
 Có thể đặt `SFML_DIR` trỏ tới thư mục cấu hình SFML của máy. Với MSVC cần bật `/utf-8`.
 
+## Kiểm thử điều phối
+
+Chạy từ thư mục dự án bằng MinGW hoặc dùng `ctest --test-dir build --output-on-failure` sau khi build bằng CMake.
+
+```powershell
+New-Item -ItemType Directory -Force build
+g++ -std=c++17 -O2 -Iinclude tests/headway.cpp src/TrainList.cpp src/FileManager.cpp src/StationList.cpp -o build/headway.exe
+.\build\headway.exe
+```

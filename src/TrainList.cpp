@@ -4,6 +4,7 @@
 #include "StationNode.h"
 #include "MinHeap.h"
 #include "HashMap.h"
+#include <algorithm>
 #include <iomanip>
 #include <sstream>
 
@@ -18,22 +19,13 @@ namespace {
         int targetStationID;
         int track;
         int sequence;
-        unsigned long trainRevision;
         TrainNode* train;
         StopScheduleNode* stop;
-        StopScheduleNode* nextStop;
-        string trainCode;
 
         ScheduleEvent()
             : time(0), endTime(0), type(0), stationID(0), targetStationID(0),
-              track(0), sequence(0), trainRevision(0), train(nullptr),
-              stop(nullptr), nextStop(nullptr) {}
+              track(0), sequence(0), train(nullptr), stop(nullptr) {}
     };
-
-    bool isCurrentEvent(const ScheduleEvent& event) {
-        return event.train &&
-               event.trainRevision == event.train->getScheduleRevision();
-    }
 
     struct ScheduleEventBefore {
         bool operator()(const ScheduleEvent& left, const ScheduleEvent& right) const {
@@ -45,54 +37,60 @@ namespace {
         }
     };
 
-    // Thêm tham số currentTime = 0 vào cuối
-    void pushTrainEvents(MinHeap<ScheduleEvent, ScheduleEventBefore>& events,
-                        TrainNode* train, int& sequence, int safetyHeadway, int currentTime = 0) {
-        LinkedList<StopScheduleNode*>::Node* stopNode = train->getHeadSchedule();
-        while (stopNode) {
-            StopScheduleNode* stop = stopNode->data;
-            
-            // --- TẠO SỰ KIỆN TẠI GA ---
-            ScheduleEvent stationEvent;
-            stationEvent.time = stop->getArrivalMinute();
-            stationEvent.endTime = stop->getDepartureMinute() + safetyHeadway;
-            stationEvent.type = 0;
-            stationEvent.stationID = stop->getStationID();
-            stationEvent.targetStationID = stop->getStationID();
-            stationEvent.track = stop->getTrackUsed();
-            stationEvent.sequence = sequence++;
-            stationEvent.trainRevision = train->getScheduleRevision();
-            stationEvent.train = train;
-            stationEvent.stop = stop;
-            stationEvent.trainCode = train->getTrainCode();
-            
-            // Chỉ nạp nếu sự kiện kết thúc ở TƯƠNG LAI so với currentTime
-            if (stationEvent.endTime > stationEvent.time && stationEvent.endTime > currentTime) {
-                events.push(stationEvent);
-            }
+    using EventQueue = MinHeap<ScheduleEvent, ScheduleEventBefore>;
 
-            // --- TẠO SỰ KIỆN KHU GIAN ---
-            if (stopNode->next) {
-                StopScheduleNode* nextStop = stopNode->next->data;
-                ScheduleEvent blockEvent;
-                blockEvent.time = stop->getDepartureMinute();
-                blockEvent.endTime = nextStop->getArrivalMinute() + safetyHeadway;
-                blockEvent.type = 1;
-                blockEvent.stationID = stop->getStationID();
-                blockEvent.targetStationID = nextStop->getStationID();
-                blockEvent.sequence = sequence++;
-                blockEvent.trainRevision = train->getScheduleRevision();
-                blockEvent.train = train;
-                blockEvent.stop = stop;
-                blockEvent.nextStop = nextStop;
-                blockEvent.trainCode = train->getTrainCode();
-                
-                // Chỉ nạp nếu sự kiện kết thúc ở TƯƠNG LAI so với currentTime
-                if (blockEvent.endTime > blockEvent.time && blockEvent.endTime > currentTime) {
-                    events.push(blockEvent);
+    void pushTrainEvents(EventQueue& events, TrainNode* train, int& sequence, const StationList& stations) {
+        for (auto* node = train->getHeadSchedule(); node; node = node->next) {
+            auto* stop = node->data;
+            ScheduleEvent event;
+            event.train = train;
+            event.stop = stop;
+            event.stationID = stop->stationID;
+            event.track = stop->trackUsed;
+            event.time = stop->arrivalMinute;
+            event.endTime = stop->departureMinute + TrainList::HEADWAY;
+            event.sequence = sequence++;
+            events.push(event);
+            if (!node->next) continue;
+
+            // Chuyến A → C có thể thiếu dòng PASS tại B. Nội suy theo km
+            // để kiểm tra cả A–B, ray chính B và B–C mà không sửa lịch gốc.
+            auto* from = stations.findStationByID(stop->stationID);
+            auto* to = stations.findStationByID(node->next->data->stationID);
+            event.time = stop->departureMinute;
+            const int arrival = node->next->data->arrivalMinute;
+            auto* left = from;
+            while (true) {
+                auto* right = to;
+                if (left && to) {
+                    for (auto* st = stations.getHead(); st; st = st->next) {
+                        const double km = st->data->kmMarker;
+                        if ((left->kmMarker < km && km < right->kmMarker) ||
+                            (left->kmMarker > km && km > right->kmMarker)) right = st->data;
+                    }
                 }
+                int exit = arrival;
+                if (right != to) {
+                    const double fraction = (right->kmMarker - from->kmMarker) /
+                                            (to->kmMarker - from->kmMarker);
+                    exit = stop->departureMinute + static_cast<int>(
+                        fraction * (arrival - stop->departureMinute) + 0.5);
+                }
+                event.type = 1;
+                event.targetStationID = right ? right->stationID : node->next->data->stationID;
+                event.endTime = exit + TrainList::HEADWAY;
+                event.sequence = sequence++;
+                events.push(event);
+                if (right == to) break;
+
+                left = right;
+                event.type = 0;
+                event.time = exit;
+                event.stationID = left->stationID;
+                event.track = 1;
+                event.sequence = sequence++;
+                events.push(event);
             }
-            stopNode = stopNode->next;
         }
     }
 
@@ -507,12 +505,10 @@ string TrainList::getLog(int index) const {
     return conflictLogs[(logStart + index) % MAX_LOGS];
 }
 
-int TrainList::findAvailableSidingTrack(int stationID, int arrival, int departure,
-                                        int maxTracks, TrainNode* excludeTrain) const {
-    if (maxTracks <= 1) return -1;
+int TrainList::findAvailableTrack(int stationID, int arrival, int departure,
+                                        int maxTracks, TrainNode* excludeTrain, int firstTrack) const {
 
-    const int HEADWAY = 10;
-    for (int candidateTrack = 2; candidateTrack <= maxTracks; ++candidateTrack) {
+    for (int candidateTrack = firstTrack; candidateTrack <= maxTracks; ++candidateTrack) {
         bool occupied = false;
         const int requestedEnd = departure + HEADWAY;
         for (int i = 0; i < maintenanceCount; ++i) {
@@ -541,7 +537,7 @@ int TrainList::findAvailableSidingTrack(int stationID, int arrival, int departur
                 if (stop->getStationID() != stationID ||
                     stop->getTrackUsed() != candidateTrack) continue;
                 // Tàu kết thúc hành trình được xem là chiếm chỗ đỗ tại ga cuối.
-                if (!stopNode->next) {
+                if (firstTrack == 2 && !stopNode->next) {
                     occupied = true;
                     break;
                 }
@@ -565,12 +561,12 @@ int TrainList::findAvailableSidingTrack(int stationID, int arrival, int departur
 void TrainList::resolveConflictAndScheduleSiding(StationList* stationList) {
     if (!stationList) return;
 
+    logStart = logCount = 0;
     // Rebuild from user input so reopening a resource also removes its delays.
     for (auto* row = trains.getHead(); row; row = row->next) {
         for (auto* node = row->data->getHeadSchedule(); node; node = node->next)
             node->data->resetSchedule();
     }
-    const int SAFETY_HEADWAY = 10;
     for (LinkedList<TrainNode*>::Node* trainNode = trains.getHead();
          trainNode; trainNode = trainNode->next) {
         TrainNode* train = trainNode->data;
@@ -582,8 +578,8 @@ void TrainList::resolveConflictAndScheduleSiding(StationList* stationList) {
             lastStop->getTrackUsed() != 1) continue;
         // Ưu tiên dành ray phụ cho tàu đã kết thúc tuyến để không hiển thị đậu trên ray chính.
         const int parkingEnd = lastStop->getDepartureMinute() + 60;
-        const int siding = findAvailableSidingTrack(lastStop->getStationID(),
-            lastStop->getArrivalMinute(), parkingEnd, station->getMaxTracks(), train);
+        const int siding = findAvailableTrack(lastStop->getStationID(),
+            lastStop->getArrivalMinute(), parkingEnd, station->getMaxTracks(), train, 2);
         if (siding > 1) {
             lastStop->setTrackUsed(siding);
             addConflictLog("[Ga kết thúc " + to_string(lastStop->getStationID()) +
@@ -592,22 +588,46 @@ void TrainList::resolveConflictAndScheduleSiding(StationList* stationList) {
         }
     }
 
-    MinHeap<ScheduleEvent, ScheduleEventBefore> events;
-    int sequence = 0;
-    for (LinkedList<TrainNode*>::Node* trainNode = trains.getHead();
-         trainNode; trainNode = trainNode->next) {
-        TrainNode* train = trainNode->data;
-        pushTrainEvents(events, train, sequence, SAFETY_HEADWAY, 0);
-    }
-
+    EventQueue events;
     HashMap<ResourceKey, ScheduleEvent, ResourceKeyHash> activeResources(32);
+    // Dời giờ đến có thể kéo dài thời gian chiếm ray ở ga trước và đổi
+    // thứ tự cả đoàn tàu. Kiểm tra lại từ đầu với cùng thứ tự khi hòa.
+    auto replay = [&]() {
+        events.clear();
+        activeResources.clear();
+        int sequence = 0;
+        for (auto* row = trains.getHead(); row; row = row->next)
+            pushTrainEvents(events, row->data, sequence, *stationList);
+    };
+    replay();
+    int remaining = 32 * (events.size() + maintenanceCount + 1);
+    auto reschedule = [&](TrainNode* changed) {
+        changed->bumpScheduleRevision();
+        if (--remaining == 0) {
+            // Lối thoát cho vòng chờ ở ga thiếu ray. Lập lịch tuần tự
+            // sau mọi hạn chế, giữ nguyên giờ gốc trong dữ liệu đầu vào.
+            int freeAt = 0;
+            for (int i = 0; i < maintenanceCount; ++i)
+                freeAt = max(freeAt, maintenanceWindows[i].endMinute);
+            for (auto* row = trains.getHead(); row; row = row->next) {
+                auto* train = row->data;
+                auto* first = train->getHeadSchedule();
+                if (!first) continue;
+                for (auto* n = first; n; n = n->next) n->data->resetSchedule();
+                train->applyDelayPropagation(first->data->stationID,
+                    max(0, freeAt - first->data->arrivalMinute));
+                freeAt = train->getTailSchedule()->data->departureMinute + HEADWAY;
+                train->bumpScheduleRevision();
+            }
+            logStart = logCount = 0;
+            addConflictLog("Không hội tụ, chuyển sang chạy tuần tự sau bảo trì");
+        }
+        replay();
+    };
 
     while (!events.isEmpty()) {
         const ScheduleEvent current = events.top();
         events.pop();
-        if (!isCurrentEvent(current)) {
-            continue;
-        }
 
         // Bảo trì được xử lý như một xung đột có thời hạn trước khi chiếm tài nguyên.
         const MaintenanceWindow* blockedByRepair = nullptr;
@@ -633,62 +653,47 @@ void TrainList::resolveConflictAndScheduleSiding(StationList* stationList) {
             }
         }
 
+        const bool actualStop = current.type == 0 && current.stationID == current.stop->stationID;
+        auto name = [&](int id) {
+            auto* station = stationList->findStationByID(id);
+            return station ? station->name : to_string(id);
+        };
+        // Với ga thông qua nội suy, chỉ được chờ tại ga thật trước đó.
+        auto hold = [](const ScheduleEvent& e, int wait, const string& reason) {
+            const bool atStop = e.type == 0 && e.stationID == e.stop->stationID;
+            auto* waiting = atStop ? e.train->findPreviousStop(e.stop) : e.stop;
+            if (waiting) {
+                waiting->recordWait(reason, wait);
+                e.train->applyDelayPropagation(waiting->stationID, wait, false);
+            } else {
+                e.train->applyDelayPropagation(e.stop->stationID, wait);
+            }
+        };
         if (blockedByRepair) {
-            bool movedToAvailableTrack = false;
-            if (current.type == 0 && blockedByRepair->resourceType == 2) {
-                StationNode* station = stationList->findStationByID(current.stationID);
-                if (station) {
-                    for (int track = 1; track <= station->getMaxTracks(); ++track) {
-                        if (track == current.track) continue;
-                        bool underRepair = false;
-                        for (int i = 0; i < maintenanceCount; ++i) {
-                            const MaintenanceWindow& repair = maintenanceWindows[i];
-                            if ((repair.resourceType == 0 && repair.firstID == current.stationID &&
-                                 current.time < repair.endMinute && repair.startMinute < current.endTime) ||
-                                (repair.resourceType == 2 && repair.firstID == current.stationID &&
-                                 repair.secondID == track &&
-                                 current.time < repair.endMinute &&
-                                 repair.startMinute < current.endTime)) {
-                                underRepair = true;
-                                break;
-                            }
-                        }
-                        if (underRepair) continue;
-                        if (track > 1 && findAvailableSidingTrack(current.stationID,
-                                current.stop->getArrivalMinute(),
-                                current.stop->getDepartureMinute(),
-                                station->getMaxTracks(), current.train) != track) continue;
-                        current.stop->setTrackUsed(track);
-                        current.train->bumpScheduleRevision();
-                        addConflictLog("[Bảo trì] " + current.train->getTrainCode() +
-                            " đổi sang ray " + to_string(track) + " tại Ga " +
-                            to_string(current.stationID));
-                        pushTrainEvents(events, current.train, sequence,
-                                        SAFETY_HEADWAY, current.time);
-                        movedToAvailableTrack = true;
-                        break;
-                    }
+            if (actualStop && blockedByRepair->resourceType == 2) {
+                auto* station = stationList->findStationByID(current.stationID);
+                const int track = findAvailableTrack(current.stationID, current.time,
+                    current.stop->departureMinute, station ? station->getMaxTracks() : 1, current.train);
+                if (track > 0) {
+                    current.stop->setTrackUsed(track);
+                    addConflictLog("[Bảo trì] " + current.train->getTrainCode() +
+                        " đổi sang ray " + to_string(track) + " tại " + name(current.stationID));
+                    reschedule(current.train);
+                    continue;
                 }
             }
-            if (movedToAvailableTrack) continue;
-
             const int wait = maintenanceEnd - current.time;
-            if (current.type == 0) {
-                StopScheduleNode* previous = current.train->findPreviousStop(current.stop);
-                if (previous) previous->setDepartureMinute(previous->getDepartureMinute() + wait);
-                current.train->applyDelayPropagation(current.stationID, wait, true);
-            } else {
-                current.stop->setDepartureMinute(current.stop->getDepartureMinute() + wait);
-                current.train->applyDelayPropagation(current.targetStationID, wait, true);
-            }
+            const string reason = current.type == 1
+                ? "Bảo trì " + name(current.stationID) + " – " + name(current.targetStationID)
+                : (blockedByRepair->resourceType == 2 ? "Bảo trì ray " : "Phong tỏa ") + name(current.stationID);
+            hold(current, wait, reason);
             addConflictLog("[Bảo trì] " + current.train->getTrainCode() +
                 " chờ " + to_string(wait) + " phút");
-            current.train->bumpScheduleRevision();
-            pushTrainEvents(events, current.train, sequence, SAFETY_HEADWAY, current.time);
+            reschedule(current.train);
             continue;
         }
 
-        if (current.type == 0 && !current.stop->pass) {
+        if (actualStop && !current.stop->pass) {
             auto* stop = current.stop;
             const int dwell = stop->plannedDeparture - stop->plannedArrival;
             int available = dwell;
@@ -712,117 +717,69 @@ void TrainList::resolveConflictAndScheduleSiding(StationList* stationList) {
             if (delta && train->getHeadSchedule()->data != stop &&
                 train->getTailSchedule()->data != stop) {
                 train->applyDelayPropagation(current.stationID, delta, false);
-                train->bumpScheduleRevision();
-                pushTrainEvents(events, train, sequence, SAFETY_HEADWAY, current.time);
+                reschedule(train);
+                continue;
             }
-            if (!isCurrentEvent(current)) continue;
         }
 
-        ResourceKey resKey = getEventKey(current);
-        ScheduleEvent* occupiedEvent = activeResources.find(resKey);
-
-        // 1. Giải phóng tài nguyên nếu tàu cũ đã rời đi hoặc đổi lịch
-        if (occupiedEvent && (!isCurrentEvent(*occupiedEvent) || occupiedEvent->endTime <= current.time)) {
-            activeResources.remove(resKey);
-            occupiedEvent = nullptr;
-        }
-
-        // 2. Nếu tài nguyên trống, tàu hiện tại chiếm dụng
-        if (!occupiedEvent) {
+        const ResourceKey resKey = getEventKey(current);
+        const auto* occupied = activeResources.find(resKey);
+        if (!occupied || occupied->endTime <= current.time) {
             activeResources.insert(resKey, current);
             continue;
         }
 
-        // 3. Cùng một tàu kéo dài thời gian đỗ
-        if (occupiedEvent->train == current.train) {
-            if (current.endTime > occupiedEvent->endTime) {
-                occupiedEvent->endTime = current.endTime;
-            }
+        const ScheduleEvent other = *occupied;
+        const bool following = current.type == 1 && current.stationID == other.stationID;
+        // Cùng chiều: thứ tự vào và ra đều tăng ít nhất HEADWAY, nên chỉ
+        // cần so với tàu cuối. endTime đã cộng cùng một khoảng đệm hai bên.
+        const int gapWait = max(other.time + HEADWAY - current.time,
+                                other.endTime + HEADWAY - current.endTime);
+        if (following && gapWait <= 0) {
+            activeResources.insert(resKey, current);
             continue;
         }
 
-        // 4. Phát hiện xung đột, kiểm tra ưu tiên nhường đường
-        const ScheduleEvent other = *occupiedEvent;
-        const bool currentYields =
-            current.train->getPriority() != other.train->getPriority()
-                ? current.train->getPriority() > other.train->getPriority()
-                : (current.time != other.time
-                       ? current.time > other.time
-                       : current.sequence > other.sequence);
-        
+        // Heap đã phân xử ưu tiên khi đồng giờ. Không vượt trong khu gian.
+        // Khi cạnh tranh ray hay ngược chiều, dùng thứ tự cố định của
+        // lịch gốc. Dùng giờ đã dời ở đây dễ tạo vòng nhường lẫn nhau.
+        const auto precedes = [](const TrainNode* a, const TrainNode* b) {
+            if (a->getPriority() != b->getPriority()) return a->getPriority() < b->getPriority();
+            const int x = a->getHeadSchedule()->data->plannedDeparture;
+            const int y = b->getHeadSchedule()->data->plannedDeparture;
+            return x != y ? x < y : a->trainCode < b->trainCode;
+        };
+        const bool currentYields = following || precedes(other.train, current.train);
         const ScheduleEvent& yielding = currentYields ? current : other;
         const ScheduleEvent& priority = currentYields ? other : current;
         TrainNode* yieldingTrain = yielding.train;
         TrainNode* priorityTrain = priority.train;
-        bool changed = false;
-
         if (yielding.type == 0) {
-            StationNode* station = stationList->findStationByID(yielding.stationID);
-            const int trackCount = station ? station->getMaxTracks() : 1;
-            const int siding = findAvailableSidingTrack(
-                yielding.stationID, yielding.stop->getArrivalMinute(),
-                yielding.stop->getDepartureMinute(), trackCount, yieldingTrain);
-
+            auto* station = stationList->findStationByID(yielding.stationID);
+            const int siding = yielding.stationID != yielding.stop->stationID ? -1 :
+                findAvailableTrack(yielding.stationID, yielding.time,
+                yielding.stop->departureMinute, station ? station->getMaxTracks() : 1, yieldingTrain);
             if (siding != -1) {
                 yielding.stop->setTrackUsed(siding);
                 addConflictLog("[Ga " + to_string(yielding.stationID) + "] " +
-                            yieldingTrain->getTrainCode() + " vào ray " + to_string(siding));
-                changed = true;
+                    yieldingTrain->getTrainCode() + " vào ray " + to_string(siding));
             } else {
                 const int wait = priority.endTime - yielding.time;
-                if (wait > 0) {
-                    StopScheduleNode* previous = yieldingTrain->findPreviousStop(yielding.stop);
-                    if (previous) {
-                        previous->setDepartureMinute(previous->getDepartureMinute() + wait);
-                    }
-                    yieldingTrain->applyDelayPropagation(yielding.stationID, wait, true);
-                    changed = true;
-                }
+                hold(yielding, wait, "Chờ ray " + name(yielding.stationID));
+                addConflictLog("[Ga " + to_string(yielding.stationID) + "] " +
+                    yieldingTrain->getTrainCode() + " chờ ray " + to_string(wait) + " phút");
             }
-        } else { // type == 1 (Xung đột khu gian đường đơn)
-        const int wait = priority.endTime - yielding.time;
-        if (wait > 0) {
-            
-            StationNode* waitStation = stationList->findStationByID(yielding.stationID);
-            const int waitTracks = waitStation ? waitStation->getMaxTracks() : 1;
-            const int siding = findAvailableSidingTrack(
-                yielding.stationID, 
-                yielding.stop->getArrivalMinute(),
-                yielding.stop->getDepartureMinute() + wait, // Khung giờ dự kiến đỗ mới
-                waitTracks, 
-                yieldingTrain
-            );
-            if (siding != -1) {
-                yielding.stop->setTrackUsed(siding);
-                yielding.stop->setDepartureMinute(yielding.stop->getDepartureMinute() + wait);
-                yieldingTrain->applyDelayPropagation(yielding.targetStationID, wait, true);
-            } else {
-                StopScheduleNode* previous = yieldingTrain->findPreviousStop(yielding.stop);
-                if (previous) {
-                    previous->setDepartureMinute(previous->getDepartureMinute() + wait);
-                    yieldingTrain->applyDelayPropagation(yielding.stationID, wait, true);
-                } else {
-                    yielding.stop->setDepartureMinute(yielding.stop->getDepartureMinute() + wait);
-                    yieldingTrain->applyDelayPropagation(yielding.targetStationID, wait, true);
-                }
-            }
+        } else {
+            const int wait = following ? gapWait : priority.endTime - yielding.time;
+            // Giữ tàu trước lối vào. Lượt quét sau kiểm tra lại ray chờ,
+            // giờ vào ga kế tiếp, bảo trì và mọi tàu đi sau.
+            hold(yielding, wait, (following ? "Giãn cách với " : "Nhường ") + priorityTrain->getTrainCode());
             addConflictLog("[Khu gian " + to_string(yielding.stationID) + "->" +
-                        to_string(yielding.targetStationID) + "] " +
-                        yieldingTrain->getTrainCode() + " chờ " +
-                        priorityTrain->getTrainCode() + " +" + to_string(wait) + " phút" +
-                        (siding != -1 ? ", sang ray " + to_string(siding) : ""));
-            changed = true;
+                to_string(yielding.targetStationID) + "] " + yieldingTrain->getTrainCode() +
+                (following ? " giữ giãn cách với " : " nhường ") +
+                priorityTrain->getTrainCode() + " +" + to_string(wait) + " phút");
         }
-    }
-
-        if (changed) {
-            // Thay thế tàu bị loại ra khỏi tài nguyên nếu cần
-            if (!currentYields) {
-                activeResources.insert(resKey, current);
-            }
-            yieldingTrain->bumpScheduleRevision();
-            pushTrainEvents(events, yieldingTrain, sequence, SAFETY_HEADWAY, current.time);
-        }
+        reschedule(yieldingTrain);
     }
 }
 
@@ -831,9 +788,6 @@ bool TrainList::applyDelayAndReschedule(const string& trainCode, int fromStation
     TrainNode* train = findTrainByCode(trainCode);
     if (!train) return false;
 
-    addConflictLog("[Sự cố] " + trainCode + " bị trễ +" +
-                   to_string(delayMinutes) + " phút từ Ga " +
-                   to_string(fromStationID));
     bool delayed = false;
     for (auto* node = train->getHeadSchedule(); node; node = node->next) {
         if (node->data->stationID == fromStationID) delayed = true;
@@ -843,6 +797,8 @@ bool TrainList::applyDelayAndReschedule(const string& trainCode, int fromStation
     }
     if (delayed) {
         resolveConflictAndScheduleSiding(stationList);
+        addConflictLog("[Sự cố] " + trainCode + " bị trễ +" +
+            to_string(delayMinutes) + " phút từ Ga " + to_string(fromStationID));
     }
     return delayed;
 }

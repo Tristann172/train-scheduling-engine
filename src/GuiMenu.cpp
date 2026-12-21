@@ -529,7 +529,11 @@ void RailwayApp::drawTrains() {
             ui.tooltip(colLate + 110, top, "Đón khách: " + formatDuration(stop.commercialMinutes) +
                 " · Chờ điều phối: " + formatDuration(wait));
         }
-        if (wait > 0) ui.text(colLate, mid, formatDuration(wait), FontSemi, 14.0f, Palette::Red);
+        if (wait > 0) {
+            ui.text(colLate, mid, formatDuration(wait), FontSemi, 14.0f, Palette::Red);
+            if (!stop.waitNotes.empty() && ui.hovered(colLate, top, 110.0f, stopH))
+                ui.tooltip(colLate, top, stop.waitNotes);
+        }
         if (amount > 0.5f) ui.text(detailX + detailW - 12.0f, mid, "Sửa", FontSemi, 14.0f, Palette::Blue, Align::Right);
         ui.rect(detailX, top + stopH - 1.0f, detailW, 1.0f, Palette::RuleSoft);
         ++row;
@@ -718,7 +722,7 @@ void RailwayApp::drawChart() {
             const double from = to - wait;
             const string station = model.nameOf(train.stops[s].stationID);
             segment(cursor, from, Palette::Blue, "Chạy từ " + formatMinute(cursor) + " đến " + formatMinute(from));
-            segment(from, to, Palette::WaitRed, "Chờ ở " + station + " " + formatDuration(wait) + ", từ " + formatMinute(from) + " đến " + formatMinute(to));
+            segment(from, to, Palette::WaitRed, "Chờ ở " + station + " " + formatDuration(wait) + ", từ " + formatMinute(from) + " đến " + formatMinute(to) + " · " + model.waitReason(t, s));
             if (wait >= 60 && rowH >= 66.0f) {
                 const string note = station + " · " + formatDuration(wait);
                 const float noteW = ui.textWidth(note, FontSemi, 13.0f) + 6.0f;
@@ -761,13 +765,12 @@ void RailwayApp::drawChart() {
         ui.text(cx + 150.0f, mid, formatDuration(waits[i].minutes), FontSemi, 15.0f, Palette::Ink);
         const float ratio = static_cast<float>(waits[i].minutes) / max(1, waits[0].minutes);
         ui.rect(cx + 262.0f, mid - 5.0f, max(3.0f, 80.0f * ratio), 10.0f, Palette::WaitRed);
-        const SimStop& stop = train.stops[waits[i].stop];
-        ui.textFit(cx + 352.0f, mid, model.waitReason(waits[i].train, waits[i].stop, stop.arrival, true),
+        ui.textFit(cx + 352.0f, mid, model.waitReason(waits[i].train, waits[i].stop),
                    FontRegular, 15.0f, Palette::Body, columnW - 352.0f);
     }
 
     ui.text(32.0f, 742.0f,
-            "Lịch tham chiếu từ timetable_base.txt. Thời gian chờ do bộ điều phối tính trên mô hình " +
+            "Cùng chiều cách nhau ít nhất " + to_string(TrainList::HEADWAY) + " phút khi vào và ra khu gian. Ngược chiều chờ khu gian trống. Mô hình có " +
             to_string(model.stationCount()) + " ga và " + to_string(model.windowCount()) + " lịch bảo trì đang khai báo.",
             FontRegular, 13.0f, Palette::Muted);
 }

@@ -30,10 +30,11 @@ private:
     MaintenanceWindow maintenanceWindows[MAX_MAINTENANCE_WINDOWS];
     int maintenanceCount;
 
-    // Hàm phụ trợ: Tìm một đường ray phụ còn trống tại ga trong khoảng [arr, dep]
-    int findAvailableSidingTrack(int stationID, int arr, int dep, int maxTracks, TrainNode* excludeTrain) const;
+    // Hàm phụ trợ: Tìm một đường ray còn trống tại ga trong khoảng [arr, dep]
+    int findAvailableTrack(int stationID, int arr, int dep, int maxTracks, TrainNode* excludeTrain, int firstTrack = 1) const;
 
 public:
+    static constexpr int HEADWAY = 10; // phút mô phỏng
     TrainList();
     ~TrainList();
     void clear();

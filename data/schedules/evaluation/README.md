@@ -1,14 +1,14 @@
 # Bộ lịch đánh giá PBL2
 
 Dữ liệu giả lập ngày 22–23/12/2026, 18 ga, 8 tàu và 11 khoảng hạn chế.
-Thư mục `evaluation` lưu bộ lịch gốc. Bản `evaluation-parity-run` để thao tác trong ứng dụng.
+Thư mục `evaluation` lưu bộ lịch gốc. Bản `following-run` để thao tác trong ứng dụng.
 
 ## Chạy bản đánh giá
 
 Từ thư mục gốc dự án, sau khi biên dịch:
 
 ```powershell
-.\bin\TrainSchedulingDirection.exe --schedule data/schedules/evaluation-parity-run
+.\bin\TrainSchedulingFollowing.exe --schedule data/schedules/following-run
 ```
 
 Mọi thao tác sửa, xóa, báo trễ, thêm bảo trì và lưu đều được ghi vào bản đánh giá đang chạy.
@@ -22,7 +22,9 @@ Tất cả các giờ không ghi ngày đều thuộc ngày 22/12/2026.
 | SE21 – Phủ Lý | Ray 1 bảo trì 08:50–09:20 | Đón khách 09:00–09:05, đổi sang ray 2 |
 | SE21 – Nam Định | Ngừng đón khách 09:45–10:05 và đóng khu gian đi Ninh Bình 09:40–10:20 | Đến 09:40, rời 10:20. Đón khách 5/10 phút, chờ 35 phút, **Thương mại + KT** màu đỏ |
 | SE21 – Ninh Bình | Ngừng đón khách 10:45–11:25 và đóng khu gian đi Thanh Hóa 10:45–11:35 | **Dừng kỹ thuật** màu đỏ, 10:55–11:35, chờ 40 phút |
-| TN21 – Hà Nội | Cùng chiều với SE21, cần giãn cách 10 phút | Dự kiến đi 08:20, thực tế 09:10 |
+| TN21 – Hà Nội | Cùng chiều với SE21, cần giãn cách 10 phút | Rời đúng 08:20, sau SE21 20 phút. Lúc 08:40 hai tàu cùng chạy đến Phủ Lý |
+| TN21 – Nam Định | Chờ khu gian và giữ giãn cách | Đến 10:10, đón khách 5 phút, chờ bảo trì 5 phút rồi chờ SE21 thêm 10 phút, đi 10:30 |
+| TN21 – Ninh Bình | Ngừng khách, đóng khu gian và giữ giãn cách | Đến 11:10, chờ bảo trì 25 phút và giãn cách 10 phút, rời 11:45 |
 | SE25 – Đông Hà | Ga Huế phong tỏa 16:45–18:00; Đông Hà ngừng khách 16:00–16:30 sau thời gian đón khách dự kiến | **Thương mại**, đón khách 15:40–15:50, chờ thêm 60 phút đến 16:50, đến Huế 18:00. Ngừng khách trong giờ chờ không xóa 10 phút đón khách đã hoàn thành |
 | HH22 – Đà Nẵng | Ngược chiều với SE25, ưu tiên thấp | Rời 20:50 thay cho 18:00, chờ 170 phút |
 | HH22 – Đông Hà | Giá trị PASS trong lịch | **Thông qua** màu xanh lúc 00:40 ngày 23/12 |
@@ -45,7 +47,7 @@ Tất cả các giờ không ghi ngày đều thuộc ngày 22/12/2026.
 | Tàu | Ga cuối | Giờ dự kiến | Giờ sau điều phối | Chênh lệch |
 |---|---|---|---|---|
 | SE21 | Thanh Hóa | 11:35 | 12:40 | +65 phút |
-| TN21 | Thanh Hóa | 12:05 | 13:55 | +110 phút |
+| TN21 | Thanh Hóa | 12:05 | 12:50 | +45 phút |
 | SE25 | Đà Nẵng | 19:40 | 20:40 | +60 phút |
 | HH22 | Đồng Hới | 23:35 | 02:25 ngày 23/12 | +170 phút |
 | SE23 | Sài Gòn | 08:20 ngày 23/12 | 08:15 ngày 23/12 | -5 phút |
@@ -53,11 +55,15 @@ Tất cả các giờ không ghi ngày đều thuộc ngày 22/12/2026.
 | SE27 | Diêu Trì | 15:20 | 16:00 | +40 phút |
 | TN25 | Đồng Hới | 12:30 | 12:30 | 0 phút |
 
+So với mốc `c5e9bc2`, TN21 đến sớm hơn 65 phút (12:50 thay cho 13:55).
+Bảy tàu còn lại giữ nguyên giờ đến. Tổng độ trễ tại ga cuối của các tàu đến muộn giảm từ 475 xuống 410 phút. SE23 đến sớm 5 phút được tính riêng.
+TN21 chờ thêm 50 phút nhưng bỏ 5 phút đón khách tại Ninh Bình, nên trễ 45 phút.
+
 Kiểm tra tự động các khoảng chiếm dụng ray, khu gian và lịch phong tỏa (có giãn cách 10 phút) cho kết quả 0 xung đột trong bộ lịch này.
 
 Khi muốn đặt lại bản đang chạy, thoát ứng dụng trước rồi sao chép ba tệp mẫu.
 
 ```powershell
-Copy-Item data/schedules/evaluation/*.txt -Destination data/schedules/evaluation-parity-run -Force
+Copy-Item data/schedules/evaluation/*.txt -Destination data/schedules/following-run -Force
 ```
 

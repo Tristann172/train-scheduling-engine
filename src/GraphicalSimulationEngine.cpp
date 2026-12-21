@@ -282,6 +282,7 @@ void SimModel::rebuild(const StationList& stationList, const TrainList& trainLis
             out.plannedArrival = stop->data->plannedArrival;
             out.plannedDeparture = stop->data->plannedDeparture;
             out.plannedTrack = stop->data->plannedTrack;
+            out.waitNotes = stop->data->waitNotes;
             out.pass = stop->data->pass;
             out.suspended = stop->data->suspended;
             out.commercialMinutes = stop->data->commercialMinutes;
@@ -351,72 +352,9 @@ int SimModel::addedWait(const SimTrain& train, int stop) const {
     return max(0, here.departure - here.arrival - scheduledDwell);
 }
 
-string SimModel::waitReason(int trainIndex, int stop, int reference, bool longForm) const {
-    const SimTrain& train = trainRows[trainIndex];
-    const SimStop& here = train.stops[stop];
-    if (stop + 1 >= train.stopCount) return "Chờ lệnh điều phối";
-    const SimStop& next = train.stops[stop + 1];
-
-    for (int i = 0; i < windows; ++i) {
-        const SimWindow& w = windowRows[i];
-        const bool sameBlock = w.type == 1 && ((w.first == here.stationID && w.second == next.stationID) ||
-                                               (w.second == here.stationID && w.first == next.stationID));
-        if (sameBlock && w.start < next.arrival && w.end >= here.departure) {
-            return (longForm ? "Bảo trì khu gian " : "Chờ bảo trì ") + nameOf(w.first) + " – " + nameOf(w.second);
-        }
-        if (w.type == 0 && w.first == next.stationID && w.end >= next.arrival && w.start <= next.arrival) {
-            return (longForm ? "Bảo trì ga " : "Chờ bảo trì ga ") + nameOf(w.first);
-        }
-    }
-
-    const SimStation* nextStation = findStation(next.stationID);
-    const int expectedArrival = next.arrival - addedWait(train, stop);
-    if (nextStation && nextStation->tracks > 0 && expectedArrival < next.arrival) {
-        bool allTracksClosed = true;
-        for (int track = 1; track <= nextStation->tracks; ++track) {
-            bool closed = false;
-            for (int i = 0; i < windows; ++i) {
-                const SimWindow& w = windowRows[i];
-                if (w.type == 2 && w.first == next.stationID && w.second == track &&
-                    w.start <= expectedArrival && expectedArrival < w.end) {
-                    closed = true;
-                    break;
-                }
-            }
-            if (!closed) {
-                allTracksClosed = false;
-                break;
-            }
-        }
-        if (allTracksClosed)
-            return (longForm ? "Bảo trì ray tại ga " : "Chờ ray mở lại tại ") + nextStation->name;
-    }
-
-    int bestTrain = -1;
-    int bestTime = -1;
-    for (int t = 0; t < trains; ++t) {
-        if (t == trainIndex) continue;
-        const SimTrain& other = trainRows[t];
-        for (int j = 0; j + 1 < other.stopCount; ++j) {
-            const SimStop& a = other.stops[j];
-            const SimStop& b = other.stops[j + 1];
-            const bool same = (a.stationID == here.stationID && b.stationID == next.stationID) ||
-                              (a.stationID == next.stationID && b.stationID == here.stationID);
-            if (same && a.departure < here.departure && b.arrival > reference &&
-                b.arrival <= here.departure + 15 && b.arrival > bestTime) {
-                bestTrain = t;
-                bestTime = b.arrival;
-            }
-        }
-    }
-    if (bestTrain >= 0) {
-        if (longForm) {
-            return "Chờ " + trainRows[bestTrain].code + " rời khu gian " +
-                   nameOf(here.stationID) + " – " + nameOf(next.stationID);
-        }
-        return "Chờ " + trainRows[bestTrain].code + " rời khu gian phía trước";
-    }
-    return "Chờ lệnh điều phối";
+string SimModel::waitReason(int trainIndex, int stop) const {
+    const auto& notes = trainRows[trainIndex].stops[stop].waitNotes;
+    return notes.empty() ? "Chờ lệnh điều phối" : notes;
 }
 
 TrainStatus SimModel::status(int trainIndex, double minute) const {
@@ -471,7 +409,24 @@ TrainStatus SimModel::status(int trainIndex, double minute) const {
         out.delay = stopDelay(train, out.stop);
         out.brief = "Đang chạy";
         out.color = Palette::Blue;
-        out.line1 = "Đang chạy " + here + " → " + nameOf(next.stationID);
+        // Khi nhiều tàu cùng ở một khu gian, chỉ ra tàu ngay phía trước.
+        int leader = -1;
+        int lastDeparture = -1;
+        for (int t = 0; t < trains; ++t) {
+            if (t == trainIndex) continue;
+            const auto& candidate = trainRows[t];
+            for (int j = 0; j + 1 < candidate.stopCount; ++j) {
+                const auto& a = candidate.stops[j];
+                const auto& b = candidate.stops[j + 1];
+                if (a.stationID == stop.stationID && b.stationID == next.stationID &&
+                    a.departure < stop.departure && minute < b.arrival && a.departure > lastDeparture) {
+                    leader = t;
+                    lastDeparture = a.departure;
+                }
+            }
+        }
+        if (leader >= 0) out.brief = "Theo " + trainRows[leader].code;
+        out.line1 = out.brief + " · " + here + " → " + nameOf(next.stationID);
         out.line2 = "Đến " + formatMinute(next.arrival) + " · còn " +
                     formatDuration(static_cast<int>(round(next.arrival - minute)));
         break;
@@ -480,7 +435,7 @@ TrainStatus SimModel::status(int trainIndex, double minute) const {
         out.delay = stopDelay(train, out.stop);
         out.brief = stop.serviceLabel() == "Thương mại" ? "Thương mại · chờ" : "Dừng kỹ thuật";
         out.color = stop.track > 1 ? Palette::Violet : Palette::Amber;
-        out.line1 = waitReason(trainIndex, out.stop, static_cast<int>(minute), false);
+        out.line1 = waitReason(trainIndex, out.stop);
         out.line2 = here + ", ray " + ray + " · rời " + formatMinute(stop.departure);
         break;
     case TrainMode::Stopped:
@@ -497,7 +452,7 @@ TrainStatus SimModel::status(int trainIndex, double minute) const {
             out.delay = stopDelay(train, out.stop);
             out.brief = "Chờ xuất phát";
             out.color = stop.track > 1 ? Palette::Violet : Palette::Amber;
-            out.line1 = waitReason(trainIndex, out.stop, stop.departure - wait, false);
+            out.line1 = waitReason(trainIndex, out.stop);
             out.line2 = "Khởi hành " + formatMinute(stop.departure);
             break;
         }

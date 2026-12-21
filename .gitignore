@@ -3,3 +3,4 @@ build/
 cmake-build-*/
 *.o
 *.obj
+/data/schedules/following-run/

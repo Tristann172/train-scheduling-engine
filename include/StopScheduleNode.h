@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 
 struct StopSchedule {
     int stationID;
@@ -12,7 +13,14 @@ struct StopSchedule {
     bool suspended = false;
     int commercialMinutes;
 
+    std::string waitNotes;
+    void recordWait(const std::string& reason, int minutes) {
+        if (!waitNotes.empty()) waitNotes += " · ";
+        waitNotes += reason + " " + std::to_string(minutes) + "p";
+    }
+
     void resetSchedule() {
+        waitNotes.clear();
         arrivalMinute = plannedArrival;
         departureMinute = plannedDeparture;
         trackUsed = plannedTrack;

@@ -8,7 +8,7 @@
 class StationList;
 
 struct MaintenanceWindow {
-    int resourceType; // 0 là ga, 1 là khu gian, 2 là ray trong ga
+    int resourceType; // 0 là ga, 1 là khu gian, 2 là ray trong ga, 3 ngừng đón khách
     int firstID;
     int secondID;
     int startMinute;
@@ -53,6 +53,7 @@ public:
                                 int track, StationList* stationList);
     bool updateStopSchedule(const std::string& code, int stID, int arr, int dep,
                             int track, const StationList* stationList);
+    bool retireStation(int id, StationList& stations);
     bool removeStopSchedule(const std::string& code, int stID);
     bool hasStationStop(int stationID) const;
     bool hasTrackAbove(int stationID, int track) const;

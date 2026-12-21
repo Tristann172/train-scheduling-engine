@@ -14,7 +14,7 @@ enum class AppScreen { Stations, Trains, Maintenance, Map, Chart };
 
 enum class FormKind {
     None, AddStation, EditStation, AddTrain, EditTrain, AddCarriage, EditCarriage,
-    AddStop, EditStop, CloseResource, ReportDelay, Confirm
+    AddStop, EditStop, CloseResource, ReportDelay, Epoch, Confirm
 };
 
 enum class ConfirmAction {
@@ -23,7 +23,8 @@ enum class ConfirmAction {
 
 class RailwayApp {
 public:
-    RailwayApp(StationList& stationList, TrainList& trainList);
+    RailwayApp(StationList& stationList, TrainList& trainList,
+               const std::string& scheduleDirectory = "data");
 
     void init();
     void handleEvent(const sf::Event& event) { ui.feed(event); }
@@ -44,6 +45,7 @@ public:
 private:
     StationList& stations;
     TrainList& trains;
+    std::string scheduleDirectory;
     TrainList baseline;
     Ui::Canvas ui;
     MapData map;
@@ -69,12 +71,19 @@ private:
     int formChoiceA;
     int formChoiceB;
     int formTrack;
-    int formDayA;
-    int formDayB;
+    bool formPass = false;
     int formStation;
     int formCarriageNo;
     std::string formTrain;
     std::string formError;
+    struct FormOption {
+        std::string value;
+        std::string label;
+    };
+    LinkedList<FormOption> formOptions;
+    int formDropdown = -1;
+    int formDropdownScroll = 0;
+    int formDropdownCursor = 0;
     std::string confirmText;
     ConfirmAction confirmAction;
     int confirmWindow;
@@ -98,11 +107,18 @@ private:
 
     void closeForm();
     void drawForm();
+    bool isSelector(int field) const;
+    std::string selectorLabel(int field) const;
+    void openSelector(int field);
+    void closeSelector();
+    void chooseSelector(const std::string& value);
+    void drawSelectorList(float x, float y, float width, bool acceptInput);
     void submitForm();
     void runConfirm();
 };
 
 class GuiMenu {
 public:
-    static void runGUIMenu(StationList& stationList, TrainList& trainList);
+    static void runGUIMenu(StationList& stationList, TrainList& trainList,
+                           const std::string& scheduleDirectory = "data");
 };

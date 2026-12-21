@@ -40,6 +40,12 @@ public:
         return 3;                               // Ưu tiên thấp nhất: Tàu hàng (HH, GS...)
     }
 
+    // Số cuối của mã tàu quy định hướng: lẻ đi Nam, chẵn đi Bắc.
+    static int inferDirectionFromCode(const std::string& code) {
+        if (code.empty() || code.back() < '0' || code.back() > '9') return -1;
+        return (code.back() - '0') % 2;
+    }
+
     static Train* createTrain(const std::string& code, int direction, int priority = -1);
 
     virtual ~Train() {

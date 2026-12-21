@@ -1,3 +1,4 @@
+#include "Calendar.h"
 #include "GuiMenu.h"
 
 #include "CarriageNode.h"
@@ -50,27 +51,8 @@ bool parseReal(const string& text, double& out) {
     }
 }
 
-// Đọc giờ dạng "09:20" hoặc "D+1 01:00"; số nguyên được hiểu là phút tuyệt đối.
-bool parseTime(const string& text, int defaultDay, int& out) {
-    string value = trim(text);
-    if (value.empty()) return false;
-    if (value.find(':') == string::npos) return parseInteger(value, out) && out >= 0;
-
-    int day = defaultDay;
-    if (value.size() > 2 && (value[0] == 'D' || value[0] == 'd') && value[1] == '+') {
-        const string::size_type space = value.find(' ');
-        if (space == string::npos || !parseInteger(value.substr(2, space - 2), day) || day < 0) return false;
-        value = trim(value.substr(space + 1));
-    }
-    const string::size_type colon = value.find(':');
-    int hour = 0;
-    int minute = 0;
-    if (colon == string::npos || !parseInteger(value.substr(0, colon), hour) ||
-        !parseInteger(value.substr(colon + 1), minute)) return false;
-    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return false;
-    out = day * 1440 + hour * 60 + minute;
-    return true;
-}
+using Calendar::parseTime;
+constexpr const char* resources[] = {"STATION", "BLOCK", "TRACK", "SERVICE"};
 
 string groupDigits(int value) {
     string digits = to_string(value);
@@ -88,16 +70,19 @@ const int FIELD_BASE = 9100;
 
 }
 
-RailwayApp::RailwayApp(StationList& stationList, TrainList& trainList)
-    : stations(stationList), trains(trainList), screen(AppScreen::Stations), running(true),
+RailwayApp::RailwayApp(StationList& stationList, TrainList& trainList, const string& scheduleDirectory)
+    : stations(stationList), trains(trainList), scheduleDirectory(scheduleDirectory),
+      screen(AppScreen::Stations), running(true),
       noticeIsError(false), noticeTime(0.0f), stationScroll(0), trainScroll(0), windowScroll(0),
-      formKind(FormKind::None), formChoiceA(0), formChoiceB(0), formTrack(1), formDayA(0), formDayB(0),
+      formKind(FormKind::None), formChoiceA(0), formChoiceB(0), formTrack(1),
       formStation(0), formCarriageNo(0), confirmAction(ConfirmAction::None), confirmWindow(-1) {}
 
 void RailwayApp::init() {
     ui.loadFonts();
     map.load("data/map_data.txt");
-    FileManager::loadTrains("data/timetable_base.txt", baseline);
+    const int scheduleEpoch = Calendar::epochDay;
+    FileManager::loadTrains(scheduleDirectory + "/timetable_base.txt", baseline);
+    Calendar::epochDay = scheduleEpoch;
     trains.resolveConflictAndScheduleSiding(&stations);
     refresh();
     simulation.resetClock(model);
@@ -115,8 +100,8 @@ void RailwayApp::setNotice(const string& text, bool isError) {
 }
 
 bool RailwayApp::saveAll() {
-    const bool ok = FileManager::saveTrains("data/trains.txt", trains) &&
-                    FileManager::saveStations("data/stations.txt", stations);
+    const bool ok = FileManager::saveTrains(scheduleDirectory + "/trains.txt", trains) &&
+                    FileManager::saveStations(scheduleDirectory + "/stations.txt", stations);
     if (!ok) setNotice("Không ghi được dữ liệu ra file.", true);
     return ok;
 }
@@ -131,10 +116,17 @@ void RailwayApp::scanConflicts() {
 }
 
 void RailwayApp::reloadData() {
+    if (!FileManager::normalizeTrainCodes(scheduleDirectory)) {
+        setNotice("Không thể đồng bộ mã tàu từ tệp dữ liệu.", true);
+        return;
+    }
     stations.clear();
     trains.clear();
-    FileManager::loadStations("data/stations.txt", stations);
-    FileManager::loadTrains("data/trains.txt", trains);
+    baseline.clear();
+    Calendar::epochDay = Calendar::defaultEpoch;
+    FileManager::loadStations(scheduleDirectory + "/stations.txt", stations);
+    FileManager::loadTrains(scheduleDirectory + "/timetable_base.txt", baseline);
+    FileManager::loadTrains(scheduleDirectory + "/trains.txt", trains);
     trains.resolveConflictAndScheduleSiding(&stations);
     setNotice("Đã nạp lại dữ liệu ga, tàu và lịch bảo trì.");
     refresh();
@@ -183,7 +175,7 @@ bool RailwayApp::changeMaintenance(bool opening, const string& resource, int fir
     };
 
     trains.resolveConflictAndScheduleSiding(&stations);
-    if (!FileManager::saveTrains("data/trains.txt", trains)) {
+    if (!FileManager::saveTrains(scheduleDirectory + "/trains.txt", trains)) {
         rollback();
         error = "Không ghi được trains.txt, đã khôi phục trạng thái.";
         return false;
@@ -289,6 +281,9 @@ void RailwayApp::drawStations() {
     x += 122.0f;
     if (ui.button(201, x, rowY, 92.0f, 44.0f, "Thêm ga", ButtonStyle::Solid)) openForm(FormKind::AddStation);
 
+    if (ui.button(206, x + 104, rowY, 180, 44, "Mốc " + Calendar::date(Calendar::epochDay), ButtonStyle::Outline))
+        openForm(FormKind::Epoch);
+
     float right = 1328.0f;
     right -= 124.0f;
     if (ui.button(205, right, rowY, 124.0f, 44.0f, "Mở mô phỏng", ButtonStyle::Accent)) screen = AppScreen::Map;
@@ -303,12 +298,11 @@ void RailwayApp::drawStations() {
     const float tableW = 710.0f;
     const float tableY = 134.0f;
     const float colId = tableX + 12.0f;
-    const float colName = colId + 56.0f;
-    const float colKm = colName + 160.0f;
-    const float colRay = colKm + 92.0f;
-    const float colNote = colRay + 100.0f;
-    const float actionX = tableX + tableW - 118.0f;
-    const float noteW = actionX - 8.0f - colNote;
+    const float colName = colId + 54.0f;
+    const float colKm = colName + 145.0f;
+    const float colRay = colKm + 90.0f;
+    const float colNote = colRay + 112.0f;
+    const float noteW = tableX + tableW - 12.0f - colNote;
 
     int indexes[SIM_MAX_STATIONS];
     int matches = 0;
@@ -330,49 +324,50 @@ void RailwayApp::drawStations() {
     ui.text(colKm, headY, "Lý trình", FontCondSemi, 16.0f, Palette::Ink);
     ui.text(colRay, headY, "Số ray", FontCondSemi, 16.0f, Palette::Ink);
     ui.text(colNote, headY, "Ghi chú", FontCondSemi, 16.0f, Palette::Ink);
-    ui.text(actionX, headY, "Thao tác", FontCondSemi, 16.0f, Palette::Ink);
     ui.rect(tableX, tableY + 32.0f, tableW, 1.0f, Palette::Ink);
 
     for (int r = 0; r < visible && r + stationScroll < matches; ++r) {
         const SimStation& st = model.station(indexes[r + stationScroll]);
         const float top = tableY + 33.0f + r * rowH;
         const float mid = top + rowH / 2.0f;
+        if (ui.hovered(tableX, top, tableW, rowH)) {
+            ui.rect(tableX, top, tableW, rowH, Palette::RuleSoft);
+            ui.markHand();
+        }
         ui.text(colId, mid, to_string(st.id), FontRegular, 14.0f, Palette::Muted);
-        ui.text(colName, mid, st.name, FontSemi, 15.0f, Palette::Ink);
+        ui.textFit(colName, mid, st.name, FontSemi, 15.0f, Palette::Ink, colKm - colName - 6.0f);
         ui.text(colKm, mid, groupDigits(static_cast<int>(st.km)) + " km", FontRegular, 14.0f, Palette::Ink);
-        const int ticks = min(st.tracks, 16);
+        const int ticks = min(st.tracks, 15);
         for (int k = 0; k < ticks; ++k) ui.rect(colRay + k * 6.0f, mid - 7.0f, 4.0f, 14.0f, Palette::Ink);
         ui.text(colRay + ticks * 6.0f + 6.0f, mid, to_string(st.tracks), FontSemi, 14.0f, Palette::Ink);
 
-        string note = st.tracks == 1 ? "Ga xép, không tránh được tàu" : to_string(st.tracks - 1) + " ray tránh";
-        bool hot = false;
+        const SimWindow* firstWindow = nullptr;
+        int windowCount = 0;
         for (int w = 0; w < model.windowCount(); ++w) {
             const SimWindow& window = model.window(w);
-            if (window.type == 0 && window.first == st.id) {
-                note = "Bảo trì đến " + formatMinute(window.end);
-                hot = true;
-            } else if (window.type == 1 && window.first == st.id) {
-                note = "Khu gian sau bảo trì đến " + formatMinute(window.end);
-                hot = true;
-            } else if (window.type == 2 && window.first == st.id) {
-                note = "Ray " + to_string(window.second) + " bảo trì đến " + formatMinute(window.end);
-                hot = true;
+            if (window.first != st.id && !(window.type == 1 && window.second == st.id)) continue;
+            ++windowCount;
+            if (!firstWindow || window.start < firstWindow->start) {
+                firstWindow = &window;
             }
         }
-        ui.textFit(colNote, mid, note, hot ? FontSemi : FontRegular, 14.0f, hot ? Palette::Red : Palette::Muted, noteW);
-        bool actionClicked = false;
-        if (ui.button(6000 + r * 2, actionX, top + 2.0f, 52.0f, 22.0f, "Sửa", ButtonStyle::Outline)) {
-            openEditStation(st.id);
-            actionClicked = true;
+        if (firstWindow) {
+            const SimWindow& window = *firstWindow;
+            string note;
+            if (window.type == 3) note = "Ngừng đón khách";
+            else if (window.type == 0) note = "Phong tỏa ga";
+            else if (window.type == 1) note = "Bảo trì khu gian với " + model.nameOf(window.first == st.id ? window.second : window.first);
+            else note = "Bảo trì ray " + to_string(window.second);
+            if (windowCount > 1) note += " (+" + to_string(windowCount - 1) + " lịch)";
+            ui.textFit(colNote, mid, note, FontSemi, 14.0f, Palette::Red, noteW);
+            if (ui.hovered(colNote, top, noteW, rowH)) {
+                ui.tooltip(colNote + noteW / 2.0f, top, note);
+            }
+        } else {
+            const string note = st.tracks == 1 ? "Ga xép, không tránh được tàu" : to_string(st.tracks - 1) + " ray tránh";
+            ui.textFit(colNote, mid, note, FontRegular, 14.0f, Palette::Muted, noteW);
         }
-        if (ui.button(6001 + r * 2, actionX + 58.0f, top + 2.0f, 52.0f, 22.0f, "Xóa", ButtonStyle::Danger)) {
-            formStation = st.id;
-            confirmAction = ConfirmAction::RemoveStation;
-            confirmText = "Xóa ga " + st.name + "? Ga không được có tàu dừng hoặc lịch bảo trì.";
-            openForm(FormKind::Confirm);
-            actionClicked = true;
-        }
-        if (!actionClicked && ui.clicked(tableX, top, tableW, rowH)) openEditStation(st.id);
+        if (ui.clicked(tableX, top, tableW, rowH)) openEditStation(st.id);
         ui.rect(tableX, top + rowH - 1.0f, tableW, 1.0f, Palette::RuleSoft);
     }
     ui.rect(tableX, tableY + 33.0f + visible * rowH, tableW, 2.0f, Palette::Ink);
@@ -484,23 +479,24 @@ void RailwayApp::drawTrains() {
 
     const float tableY = 204.0f;
     const float colId = detailX + 12.0f;
-    const float colName = colId + 60.0f;
-    const float colArr = colName + 190.0f;
+    const float colName = colId + 44.0f;
+    const float colArr = colName + 120.0f;
     const float colDep = colArr + 130.0f;
     const float colBase = colDep + 130.0f;
-    const float colRay = colBase + 140.0f;
-    const float colLate = colRay + 90.0f;
+    const float colRay = colBase + 130.0f;
+    const float colLate = colRay + 64.0f;
     const float stopH = 26.0f;
 
     ui.rect(detailX, tableY, detailW, 34.0f + 18.0f * stopH, Palette::White);
     ui.rect(detailX, tableY, detailW, 2.0f, Palette::Ink);
     const float headY = tableY + 17.0f;
     ui.text(colId, headY, "ID", FontCondSemi, 16.0f, Palette::Ink);
-    ui.text(colName, headY, "Ga dừng", FontCondSemi, 16.0f, Palette::Ink);
+    ui.text(colName, headY, "Ga", FontCondSemi, 16.0f, Palette::Ink);
     ui.text(colArr, headY, "Giờ đến", FontCondSemi, 16.0f, Palette::Ink);
     ui.text(colDep, headY, "Giờ đi", FontCondSemi, 16.0f, Palette::Ink);
     ui.text(colBase, headY, "Lịch công bố", FontCondSemi, 16.0f, Palette::Ink);
     ui.text(colRay, headY, "Ray", FontCondSemi, 16.0f, Palette::Ink);
+    ui.text(colLate + 110, headY, "Hoạt động", FontCondSemi, 16, Palette::Ink);
     ui.text(colLate, headY, "Chờ thêm", FontCondSemi, 16.0f, Palette::Ink);
     ui.rect(detailX, tableY + 32.0f, detailW, 1.0f, Palette::Ink);
 
@@ -523,8 +519,16 @@ void RailwayApp::drawTrains() {
         ui.text(colArr, mid, formatMinute(stop.arrival), FontRegular, 14.0f, Palette::Ink);
         ui.text(colDep, mid, formatMinute(stop.departure), FontRegular, 14.0f, Palette::Ink);
         ui.text(colBase, mid, stop.hasBase ? formatMinute(stop.baseDeparture) : "—", FontRegular, 14.0f, Palette::Muted);
-        ui.text(colRay, mid, stop.track > 1 ? "Ray " + to_string(stop.track) : "Ray chính", FontRegular, 14.0f, Palette::Ink);
+        ui.text(colRay, mid, to_string(stop.track), FontRegular, 14.0f, Palette::Ink);
+        ui.textFit(colLate + 110, mid, stop.serviceLabel(), FontSemi, 14,
+                   stop.suspended ? Palette::Red : stop.pass ? Palette::Blue : Palette::Muted,
+                   detailX + detailW - (colLate + 110) - 52.0f);
         const int wait = model.addedWait(*current, s);
+        if (stop.commercialMinutes > 0 && (wait > 0 || stop.suspended) && ui.hovered(colLate + 110, top,
+                detailX + detailW - colLate - 110, stopH)) {
+            ui.tooltip(colLate + 110, top, "Đón khách: " + formatDuration(stop.commercialMinutes) +
+                " · Chờ điều phối: " + formatDuration(wait));
+        }
         if (wait > 0) ui.text(colLate, mid, formatDuration(wait), FontSemi, 14.0f, Palette::Red);
         if (amount > 0.5f) ui.text(detailX + detailW - 12.0f, mid, "Sửa", FontSemi, 14.0f, Palette::Blue, Align::Right);
         ui.rect(detailX, top + stopH - 1.0f, detailW, 1.0f, Palette::RuleSoft);
@@ -538,7 +542,7 @@ void RailwayApp::drawMaintenance() {
     const float rowY = 80.0f;
     ui.text(32.0f, rowY + 22.0f, to_string(model.windowCount()) + " lịch bảo trì", FontCondSemi, 22.0f, Palette::Ink);
 
-    if (ui.button(401, 1110.0f, rowY, 218.0f, 44.0f, "Đóng ga, khu gian hoặc ray", ButtonStyle::Solid)) openForm(FormKind::CloseResource);
+    if (ui.button(401, 1110.0f, rowY, 218.0f, 44.0f, "Thêm lịch bảo trì", ButtonStyle::Solid)) openForm(FormKind::CloseResource);
     if (ui.button(402, 990.0f, rowY, 108.0f, 44.0f, "Báo tàu trễ", ButtonStyle::Outline)) openForm(FormKind::ReportDelay);
 
     const float tableX = 32.0f;
@@ -570,14 +574,14 @@ void RailwayApp::drawMaintenance() {
         ui.text(tableX + tableW / 2.0f, tableY + 120.0f, "Hiện chưa có lịch bảo trì nào.", FontRegular, 15.0f, Palette::Muted, Align::Center);
     }
     const double now = simulation.minute();
-    const char* const kinds[3] = {"Ga", "Khu gian", "Ray"};
+    const char* const kinds[4] = {"Phong tỏa ga", "Khu gian", "Ray", "Ngừng đón khách"};
     for (int r = 0; r < visible && r + windowScroll < model.windowCount(); ++r) {
         const int index = r + windowScroll;
         const SimWindow& w = model.window(index);
         const float top = tableY + 33.0f + r * rowH;
         const float mid = top + rowH / 2.0f;
         ui.hazard(colMark, mid - 5.0f, 30.0f, 10.0f);
-        ui.text(colKind, mid, kinds[max(0, min(2, w.type))], FontRegular, 15.0f, Palette::Ink);
+        ui.text(colKind, mid, kinds[max(0, min(3, w.type))], FontRegular, 15.0f, Palette::Ink);
         ui.textFit(colWhere, mid, w.label, FontSemi, 15.0f, Palette::Ink, 410.0f);
         ui.text(colFrom, mid, formatMinute(w.start), FontRegular, 15.0f, Palette::Ink);
         ui.text(colTo, mid, formatMinute(w.end), FontRegular, 15.0f, Palette::Ink);
@@ -664,16 +668,17 @@ void RailwayApp::drawChart() {
     ui.rect(32.0f, chartY, 1296.0f, 2.0f, Palette::Ink);
     ui.rect(32.0f, chartY + chartH, 1296.0f, 2.0f, Palette::Ink);
 
-    const int tickStep = rangeEnd - rangeStart > 5000 ? 720 : 360;
-    for (int day = rangeStart / 1440; day * 1440 < rangeEnd; ++day) {
+    const int dayStep = max(1, (rangeEnd - rangeStart) / 14400 + 1);
+    const int tickStep = dayStep > 1 ? dayStep * 1440 : rangeEnd - rangeStart > 5000 ? 720 : 360;
+    for (int day = rangeStart / 1440; day * 1440 < rangeEnd; day += dayStep) {
         const int from = max(rangeStart, day * 1440);
         const int to = min(rangeEnd, (day + 1) * 1440);
-        ui.text(X((from + to) / 2.0), chartY + 16.0f, "D+" + to_string(day), FontSemi, 15.0f, Palette::Ink, Align::Center);
+        ui.text(X((from + to) / 2.0), chartY + 16.0f, Calendar::date(Calendar::epochDay + day), FontSemi, 15.0f, Palette::Ink, Align::Center);
     }
     const float rowsTop = chartY + 2.0f + axisH;
     for (int tick = rangeStart; tick <= rangeEnd; tick += tickStep) {
         const float tx = X(tick);
-        ui.text(tx, chartY + 36.0f, formatMinute(tick % 1440), FontRegular, 13.0f, Palette::Muted, Align::Center);
+        ui.text(tx, chartY + 36.0f, formatMinute(tick).substr(11), FontRegular, 13.0f, Palette::Muted, Align::Center);
         ui.rect(tx, rowsTop, 1.0f, rows * rowH, tick % 1440 == 0 ? Palette::Rule : sf::Color(238, 240, 241));
     }
 
@@ -705,8 +710,8 @@ void RailwayApp::drawChart() {
             if (ui.hovered(left, y + 20.0f, width, 24.0f)) ui.tooltip(left + width / 2.0f, y + 18.0f, tip);
         };
 
-        double cursor = first.departure;
-        for (int s = 1; s < train.stopCount - 1; ++s) {
+        double cursor = first.departure - model.addedWait(train, 0);
+        for (int s = 0; s < train.stopCount - 1; ++s) {
             const int wait = model.addedWait(train, s);
             if (wait <= 0) continue;
             const double to = train.stops[s].departure;
@@ -740,7 +745,8 @@ void RailwayApp::drawChart() {
     float y = chartY + chartH + 24.0f;
     ui.text(32.0f, y, "Vì sao tàu phải chờ", FontCondSemi, 22.0f, Palette::Ink);
     y += 16.0f;
-    const int shown = min(waitCount, 10);
+    const int visibleWaitRows = max(0, static_cast<int>((738.0f - y) / 30.0f));
+    const int shown = min(waitCount, min(10, visibleWaitRows * 2));
     const float columnW = 632.0f;
     if (shown == 0) ui.text(32.0f, y + 15.0f, "Không có tàu nào phải chờ thêm.", FontRegular, 15.0f, Palette::Muted);
     for (int i = 0; i < shown; ++i) {
@@ -761,13 +767,14 @@ void RailwayApp::drawChart() {
     }
 
     ui.text(32.0f, 742.0f,
-            "Giờ công bố: Đường sắt Việt Nam, tra ngày 08/11/2026. Thời gian chờ do bộ điều phối tính trên mô hình " +
+            "Lịch tham chiếu từ timetable_base.txt. Thời gian chờ do bộ điều phối tính trên mô hình " +
             to_string(model.stationCount()) + " ga và " + to_string(model.windowCount()) + " lịch bảo trì đang khai báo.",
             FontRegular, 13.0f, Palette::Muted);
 }
 
 // ==================== BIỂU MẪU NHẬP LIỆU ====================
 void RailwayApp::openForm(FormKind kind) {
+    closeSelector();
     formKind = kind;
     for (int i = 0; i < 5; ++i) formValues[i].clear();
     formChoiceA = 0;
@@ -777,7 +784,10 @@ void RailwayApp::openForm(FormKind kind) {
     if (kind == FormKind::AddCarriage || kind == FormKind::AddStop || kind == FormKind::ReportDelay) {
         formValues[0] = selectedTrain;
     }
-    if (kind != FormKind::Confirm) ui.focus(FIELD_BASE + (formValues[0].empty() ? 0 : 1));
+    if (kind == FormKind::Epoch) {
+        formValues[0] = Calendar::date(Calendar::epochDay);
+        ui.focus(FIELD_BASE);
+    } else if (kind != FormKind::Confirm) ui.focus(FIELD_BASE + (formValues[0].empty() ? 0 : 1));
 }
 
 void RailwayApp::openEditStation(int stationID) {
@@ -822,20 +832,207 @@ void RailwayApp::openEditStop(const string& code, int stationID) {
         openForm(FormKind::EditStop);
         formTrain = code;
         formStation = stationID;
-        formValues[0] = formatMinute(train->stops[s].arrival);
-        formValues[1] = formatMinute(train->stops[s].departure);
-        formTrack = train->stops[s].track;
-        formDayA = train->stops[s].arrival / 1440;
-        formDayB = train->stops[s].departure / 1440;
+        formValues[0] = formatMinute(train->stops[s].plannedArrival);
+        formValues[1] = formatMinute(train->stops[s].plannedDeparture);
+        formTrack = train->stops[s].plannedTrack;
+        formPass = train->stops[s].pass;
         ui.focus(FIELD_BASE);
         return;
     }
 }
 
 void RailwayApp::closeForm() {
+    closeSelector();
     formKind = FormKind::None;
     confirmAction = ConfirmAction::None;
     ui.clearFocus();
+}
+
+bool RailwayApp::isSelector(int field) const {
+    if (formKind == FormKind::CloseResource)
+        return field == 0 || (field == 1 && formChoiceA == 1);
+    if (formKind == FormKind::AddStop || formKind == FormKind::ReportDelay)
+        return field == 0 || field == 1;
+    return formKind == FormKind::AddCarriage && field == 0;
+}
+
+string RailwayApp::selectorLabel(int field) const {
+    const string& value = formValues[field];
+    if (value.empty()) return "";
+    if (field == 0 && formKind != FormKind::CloseResource) return value;
+    int id;
+    if (!parseInteger(value, id)) return "";
+    const StationNode* station = stations.findStationByID(id);
+    return station ? value + " · " + station->getName() : "";
+}
+
+void RailwayApp::closeSelector() {
+    formDropdown = -1;
+    formDropdownScroll = 0;
+    formDropdownCursor = 0;
+    formOptions.clear();
+}
+
+void RailwayApp::openSelector(int field) {
+    closeSelector();
+    formDropdown = field;
+    ui.focus(FIELD_BASE + field);
+
+    const auto addStationOption = [&](const StationNode* station) {
+        const string id = to_string(station->getStationID());
+        formOptions.pushBack({id, id + " · " + station->getName()});
+    };
+    if (field == 0 && formKind != FormKind::CloseResource) {
+        for (auto node = trains.getHead(); node; node = node->next) {
+            const TrainNode* train = node->data;
+            formOptions.pushBack({train->getTrainCode(), train->getTrainCode()});
+        }
+    } else if (formKind == FormKind::ReportDelay) {
+        const TrainNode* train = trains.findTrainByCode(formValues[0]);
+        if (train) {
+            for (auto node = train->getHeadSchedule(); node; node = node->next) {
+                const StationNode* station = stations.findStationByID(node->data->getStationID());
+                if (station) addStationOption(station);
+            }
+        }
+    } else if (formKind == FormKind::CloseResource && field == 1) {
+        int firstID;
+        const StationNode* first = parseInteger(formValues[0], firstID)
+            ? stations.findStationByID(firstID) : nullptr;
+        const StationNode* previous = nullptr;
+        const StationNode* next = nullptr;
+        if (first) {
+            // Chỉ có thể chọn một ga ở lý trình liền kề với ga đầu khu gian.
+            for (auto node = stations.getHead(); node; node = node->next) {
+                const StationNode* station = node->data;
+                if (station->getKmMarker() < first->getKmMarker() &&
+                    (!previous || station->getKmMarker() > previous->getKmMarker()))
+                    previous = station;
+                if (station->getKmMarker() > first->getKmMarker() &&
+                    (!next || station->getKmMarker() < next->getKmMarker()))
+                    next = station;
+            }
+            // Giữ cả các ID có cùng lý trình với ga liền kề, nếu dữ liệu có.
+            for (auto node = stations.getHead(); node; node = node->next) {
+                const StationNode* station = node->data;
+                if ((previous && station->getKmMarker() == previous->getKmMarker()) ||
+                    (next && station->getKmMarker() == next->getKmMarker()))
+                    addStationOption(station);
+            }
+        }
+    } else {
+        const TrainNode* train = formKind == FormKind::AddStop
+            ? trains.findTrainByCode(formValues[0]) : nullptr;
+        const auto* tail = train ? train->getTailSchedule() : nullptr;
+        const StationNode* last = tail ? stations.findStationByID(tail->data->getStationID()) : nullptr;
+        for (auto node = stations.getHead(); node; node = node->next) {
+            const StationNode* station = node->data;
+            if (formKind == FormKind::AddStop) {
+                if (!train) break;
+                if (last && (train->getDirection() == 1
+                    ? station->getKmMarker() <= last->getKmMarker()
+                    : station->getKmMarker() >= last->getKmMarker())) continue;
+            }
+            addStationOption(station);
+        }
+    }
+    int index = 0;
+    for (auto node = formOptions.getHead(); node; node = node->next, ++index) {
+        if (node->data.value == formValues[field]) {
+            formDropdownCursor = index;
+            formDropdownScroll = max(0, index - 6);
+            break;
+        }
+    }
+}
+
+void RailwayApp::chooseSelector(const string& value) {
+    if (formDropdown == 0 && formValues[0] != value &&
+        (formKind == FormKind::AddStop || formKind == FormKind::ReportDelay ||
+         formKind == FormKind::CloseResource)) {
+        formValues[1].clear();
+    }
+    formValues[formDropdown] = value;
+    formError.clear();
+    closeSelector();
+}
+
+void RailwayApp::drawSelectorList(float x, float y, float width, bool acceptInput) {
+    const int count = formOptions.getSize();
+    const int rows = min(7, count);
+    const float rowHeight = 32.0f;
+    const float listHeight = max(1, rows) * rowHeight;
+    const bool scrollable = count > rows;
+    const float height = listHeight + (scrollable ? 30.0f : 0.0f);
+    y = y + height <= DESIGN_H - 8.0f ? y : y - 44.0f - height;
+    if (acceptInput) {
+        if (ui.keyEscape() || ui.keyTab()) {
+            closeSelector();
+            return;
+        }
+        if (ui.clicked(0, 0, DESIGN_W, DESIGN_H) && !ui.hovered(x, y, width, height)) {
+            closeSelector();
+            return;
+        }
+        if (count > 0) {
+            if (ui.keyUp() || ui.keyDown()) {
+                formDropdownCursor = clamp(formDropdownCursor + (ui.keyDown() ? 1 : -1), 0, count - 1);
+                if (formDropdownCursor < formDropdownScroll) formDropdownScroll = formDropdownCursor;
+                if (formDropdownCursor >= formDropdownScroll + rows)
+                    formDropdownScroll = formDropdownCursor - rows + 1;
+            }
+            if (ui.hovered(x, y, width, height) && ui.wheel() != 0.0f) {
+                const int delta = max(1, static_cast<int>(abs(ui.wheel())));
+                formDropdownScroll += ui.wheel() > 0 ? -delta : delta;
+            }
+        }
+    }
+    formDropdownScroll = clamp(formDropdownScroll, 0, count - rows);
+    if (rows > 0)
+        formDropdownCursor = clamp(formDropdownCursor, formDropdownScroll, formDropdownScroll + rows - 1);
+    ui.rect(x + 2, y + 3, width, height, Palette::Stone);
+    ui.rect(x, y, width, height, Palette::White);
+    if (count == 0) {
+        ui.textFit(x + 10, y + rowHeight / 2, "Không có lựa chọn phù hợp", FontRegular,
+                   14, Palette::Muted, width - 20);
+    }
+    int index = 0;
+    for (auto node = formOptions.getHead(); node; node = node->next, ++index) {
+        if (acceptInput && ui.keyEnter() && index == formDropdownCursor) {
+            const string value = node->data.value;
+            chooseSelector(value);
+            return;
+        }
+        if (index < formDropdownScroll) continue;
+        if (index >= formDropdownScroll + rows) break;
+        const float top = y + (index - formDropdownScroll) * rowHeight;
+        const bool hovered = ui.hovered(x, top, width, rowHeight);
+        const bool selected = formValues[formDropdown] == node->data.value;
+        if (hovered || index == formDropdownCursor || selected)
+            ui.rect(x + 1, top + 1, width - 2, rowHeight - 1, hovered ? Palette::Hover : Palette::Ground);
+        ui.textFit(x + 10, top + rowHeight / 2, node->data.label, selected ? FontSemi : FontRegular,
+                   15.0f, selected ? Palette::Blue : Palette::Ink, width - 20);
+        ui.rect(x, top + rowHeight - 1, width, 1, Palette::RuleSoft);
+        if (hovered) ui.markHand();
+        if (acceptInput && ui.clicked(x, top, width, rowHeight)) {
+            const string value = node->data.value;
+            chooseSelector(value);
+            return;
+        }
+    }
+    if (scrollable) {
+        const float footerY = y + listHeight;
+        const bool up = ui.button(9600, x + 4, footerY + 2, 48, 26, "↑", ButtonStyle::Outline);
+        const bool down = ui.button(9601, x + width - 52, footerY + 2, 48, 26, "↓", ButtonStyle::Outline);
+        ui.text(x + width / 2, footerY + 15,
+                to_string(formDropdownScroll + 1) + "–" + to_string(formDropdownScroll + rows) +
+                " / " + to_string(count), FontRegular, 13, Palette::Muted, Align::Center);
+        if (acceptInput && (up || down)) {
+            formDropdownScroll = clamp(formDropdownScroll + (down ? rows : -rows), 0, count - rows);
+            formDropdownCursor = formDropdownScroll;
+        }
+    }
+    ui.frame(x, y, width, height, 1, Palette::Ink);
 }
 
 void RailwayApp::runConfirm() {
@@ -843,16 +1040,14 @@ void RailwayApp::runConfirm() {
         StationNode* station = stations.findStationByID(formStation);
         if (!station) {
             setNotice("Không tìm thấy ga cần xóa.", true);
-        } else if (trains.hasStationStop(formStation) ||
-                   trains.hasMaintenanceForStation(formStation)) {
-            setNotice("Không thể xóa ga đang có tàu dừng hoặc lịch bảo trì.", true);
-        } else if (stations.removeStation(formStation)) {
-            trains.resolveConflictAndScheduleSiding(&stations);
+        } else if (trains.hasMaintenanceForStation(formStation)) {
+            setNotice("Hãy mở lại các lịch bảo trì liên quan trước khi xóa ga.", true);
+        } else if (trains.retireStation(formStation, stations)) {
             saveAll();
             refresh();
             setNotice("Đã xóa ga " + to_string(formStation) + ".");
         } else {
-            setNotice("Không thể xóa ga.", true);
+            setNotice("Ga này là ga đầu hoặc ga cuối của một chuyến tàu.", true);
         }
     } else if (confirmAction == ConfirmAction::RemoveTrain) {
         const string code = selectedTrain;
@@ -872,7 +1067,7 @@ void RailwayApp::runConfirm() {
             refresh();
             setNotice("Đã bãi bỏ điểm dừng và cập nhật điều phối.");
         } else {
-            setNotice("Không thể bãi bỏ: lịch phải còn ít nhất 2 điểm dừng.", true);
+            setNotice("Ga đầu và ga cuối phải được giữ trong hành trình.", true);
         }
     } else if (confirmAction == ConfirmAction::RemoveCarriage) {
         if (trains.removeCarriage(formTrain, formCarriageNo)) {
@@ -885,7 +1080,6 @@ void RailwayApp::runConfirm() {
     } else if (confirmAction == ConfirmAction::ReopenWindow && confirmWindow >= 0 &&
                confirmWindow < model.windowCount()) {
         const SimWindow w = model.window(confirmWindow);
-        const char* const resources[3] = {"STATION", "BLOCK", "TRACK"};
         string error;
         if (changeMaintenance(true, resources[w.type], w.first, w.second, w.start, w.end, error)) {
             setNotice("Đã mở lại " + w.label + " và cập nhật điều phối.");
@@ -899,6 +1093,22 @@ void RailwayApp::runConfirm() {
 void RailwayApp::submitForm() {
     formError.clear();
     switch (formKind) {
+    case FormKind::Epoch: {
+        int day;
+        if (!Calendar::parseDate(formValues[0], day)) {
+            formError = "Ngày không hợp lệ. Nhập DD/MM/YYYY.";
+            return;
+        }
+        const int old = Calendar::epochDay;
+        Calendar::epochDay = day;
+        if (!saveAll()) {
+            Calendar::epochDay = old;
+            formError = "Không lưu được ngày mốc.";
+            return;
+        }
+        setNotice("Đã dời toàn bộ lịch theo ngày mốc mới.");
+        break;
+    }
     case FormKind::AddStation: {
         int id = 0;
         int tracks = 0;
@@ -942,9 +1152,14 @@ void RailwayApp::submitForm() {
     }
     case FormKind::AddTrain: {
         const string code = trim(formValues[0]);
+        const int direction = Train::inferDirectionFromCode(code);
+        if (direction < 0) {
+            formError = "Mã tàu phải kết thúc bằng chữ số (lẻ đi Nam, chẵn đi Bắc).";
+            return;
+        }
         const int priority = formChoiceB == 0 ? -1 : formChoiceB;
-        if (!trains.addTrain(code, formChoiceA == 0 ? 1 : 0, priority)) {
-            formError = "Mã tàu trống hoặc đã tồn tại.";
+        if (!trains.addTrain(code, direction, priority)) {
+            formError = "Mã tàu đã tồn tại hoặc không hợp lệ.";
             return;
         }
         saveAll();
@@ -954,10 +1169,10 @@ void RailwayApp::submitForm() {
         break;
     }
     case FormKind::EditTrain: {
-        const int direction = formChoiceA == 0 ? 1 : 0;
+        const int direction = Train::inferDirectionFromCode(formTrain);
         const int priority = formChoiceB == 0 ? -1 : formChoiceB;
         if (!trains.updateTrain(formTrain, direction, priority, &stations)) {
-            formError = "Hướng chạy không phù hợp thứ tự ga hoặc cấp ưu tiên không hợp lệ.";
+            formError = "Mã tàu, thứ tự ga hoặc cấp ưu tiên không hợp lệ.";
             return;
         }
         trains.resolveConflictAndScheduleSiding(&stations);
@@ -996,9 +1211,9 @@ void RailwayApp::submitForm() {
         int arrival = 0;
         int departure = 0;
         const string code = trim(formValues[0]);
-        if (!parseInteger(formValues[1], station)) { formError = "ID ga phải là số nguyên."; return; }
-        if (!parseTime(formValues[2], 0, arrival) || !parseTime(formValues[3], 0, departure)) {
-            formError = "Giờ phải có dạng 09:20 hoặc D+1 01:00.";
+        if (!parseInteger(formValues[1], station)) { formError = "Hãy chọn ga dừng."; return; }
+        if (!parseTime(formValues[2], arrival) || !parseTime(formValues[3], departure)) {
+            formError = "Nhập DD/MM/YYYY HH:mm từ ngày " + Calendar::date(Calendar::epochDay) + ".";
             return;
         }
         if (!trains.addStopScheduleToTrain(code, station, arrival, departure, 1, &stations)) {
@@ -1013,8 +1228,8 @@ void RailwayApp::submitForm() {
     case FormKind::EditStop: {
         int arrival = 0;
         int departure = 0;
-        if (!parseTime(formValues[0], formDayA, arrival) || !parseTime(formValues[1], formDayB, departure)) {
-            formError = "Giờ phải có dạng 09:20 hoặc D+1 01:00.";
+        if (!parseTime(formValues[0], arrival) || !parseTime(formValues[1], departure)) {
+            formError = "Nhập DD/MM/YYYY HH:mm từ ngày " + Calendar::date(Calendar::epochDay) + ".";
             return;
         }
         if (!trains.updateStopSchedule(formTrain, formStation, arrival, departure, formTrack, &stations)) {
@@ -1028,21 +1243,21 @@ void RailwayApp::submitForm() {
         break;
     }
     case FormKind::CloseResource: {
-        const char* const resources[3] = {"STATION", "BLOCK", "TRACK"};
         int first = 0;
         int second = 0;
         int start = 0;
         int end = 0;
-        if (!parseInteger(formValues[0], first) || (formChoiceA != 0 && !parseInteger(formValues[1], second))) {
-            formError = "ID ga và số ray phải là số nguyên.";
+        if (!parseInteger(formValues[0], first) || ((formChoiceA == 1 || formChoiceA == 2) && !parseInteger(formValues[1], second))) {
+            formError = formChoiceA == 2 ? "Hãy chọn ga và nhập số ray." :
+                        formChoiceA == 1 ? "Hãy chọn hai ga liền kề." : "Hãy chọn ga.";
             return;
         }
-        if (!parseTime(formValues[2], 0, start) || !parseTime(formValues[3], 0, end)) {
-            formError = "Giờ phải có dạng 09:20 hoặc D+1 01:00.";
+        if (!parseTime(formValues[2], start) || !parseTime(formValues[3], end)) {
+            formError = "Nhập DD/MM/YYYY HH:mm từ ngày " + Calendar::date(Calendar::epochDay) + ".";
             return;
         }
         if (!changeMaintenance(false, resources[formChoiceA], first, second, start, end, formError)) return;
-        setNotice("Đã đóng tài nguyên và cập nhật điều phối.");
+        setNotice("Đã lưu lịch bảo trì và cập nhật điều phối.");
         break;
     }
     case FormKind::ReportDelay: {
@@ -1050,7 +1265,7 @@ void RailwayApp::submitForm() {
         int minutes = 0;
         const string code = trim(formValues[0]);
         if (!parseInteger(formValues[1], station) || !parseInteger(formValues[2], minutes)) {
-            formError = "ID ga và số phút trễ phải là số nguyên.";
+            formError = "Hãy chọn ga bắt đầu trễ và nhập số phút trễ.";
             return;
         }
         if (!trains.applyDelayAndReschedule(code, station, minutes, &stations)) {
@@ -1074,7 +1289,7 @@ void RailwayApp::submitForm() {
 void RailwayApp::drawForm() {
     struct FieldDef {
         const char* label;
-        const char* hint;
+        string hint;
     };
 
     string title;
@@ -1087,6 +1302,13 @@ void RailwayApp::drawForm() {
     bool hasChoiceB = false;
 
     switch (formKind) {
+    case FormKind::Epoch:
+        title = "Ngày mốc của lịch chạy";
+        subtitle = "Đổi mốc sẽ dời tất cả chuyến tàu và lịch bảo trì cùng số ngày.";
+        defs[0] = {"Ngày bắt đầu", "DD/MM/YYYY"};
+        fields = 1;
+        height = 300;
+        break;
     case FormKind::AddStation:
         title = "Thêm ga mới";
         subtitle = "Ga được đặt lên bản đồ theo lý trình";
@@ -1099,17 +1321,17 @@ void RailwayApp::drawForm() {
         break;
     case FormKind::EditStation:
         title = "Sửa thông tin ga";
-        subtitle = "Ga " + to_string(formStation);
+        subtitle = "Ga " + to_string(formStation) + " · " + model.nameOf(formStation);
         submit = "Lưu thay đổi";
         defs[0] = {"Tên ga", "VD: Tháp Chàm"};
         defs[1] = {"Lý trình (km)", "VD: 1408"};
         defs[2] = {"Số ray", "1 = ga xép"};
         fields = 3;
-        height = 340.0f;
+        height = 380.0f;
         break;
     case FormKind::AddTrain:
         title = "Thêm đoàn tàu";
-        subtitle = "Sau đó thêm toa và điểm dừng cho tàu";
+        subtitle = "Số lẻ Bắc → Nam, số chẵn Nam → Bắc";
         submit = "Thêm tàu";
         defs[0] = {"Mã tàu", "VD: SE5"};
         fields = 1;
@@ -1118,7 +1340,7 @@ void RailwayApp::drawForm() {
         break;
     case FormKind::EditTrain:
         title = "Sửa đoàn tàu " + formTrain;
-        subtitle = "Đổi hướng chạy hoặc cấp ưu tiên";
+        subtitle = "Hướng chạy cố định theo số cuối của mã tàu";
         submit = "Lưu thay đổi";
         hasChoiceA = hasChoiceB = true;
         height = 330.0f;
@@ -1126,7 +1348,7 @@ void RailwayApp::drawForm() {
     case FormKind::AddCarriage:
         title = "Gán toa xe";
         submit = "Gán toa";
-        defs[0] = {"Tàu", "VD: SE1"};
+        defs[0] = {"Tàu", "Chọn tàu"};
         defs[1] = {"Số toa", "VD: 3"};
         defs[2] = {"Loại toa", "VD: GiuongNam"};
         fields = 3;
@@ -1143,20 +1365,20 @@ void RailwayApp::drawForm() {
         title = "Thêm điểm dừng";
         subtitle = "Điểm dừng mới được thêm vào cuối hành trình";
         submit = "Thêm và kiểm tra xung đột";
-        defs[0] = {"Tàu", "VD: SE1"};
-        defs[1] = {"ID ga", "VD: 105"};
-        defs[2] = {"Giờ đến", "D+1 01:00"};
-        defs[3] = {"Giờ đi", "D+1 01:10"};
+        defs[0] = {"Tàu", "Chọn tàu"};
+        defs[1] = {"ID ga", "Chọn ga"};
+        defs[2] = {"Giờ đến", Calendar::date(Calendar::epochDay + 1) + " 01:00"};
+        defs[3] = {"Giờ đi", Calendar::date(Calendar::epochDay + 1) + " 01:10"};
         fields = 4;
         break;
     case FormKind::CloseResource:
-        title = "Đóng tài nguyên bảo trì";
-        subtitle = "Tàu sẽ được điều phối tránh khoảng thời gian này";
-        submit = "Đóng và điều phối lại";
-        defs[0] = {formChoiceA == 1 ? "Ga đầu khu gian (ID)" : "ID ga", "VD: 105"};
-        defs[1] = {formChoiceA == 0 ? "Không cần nhập" : (formChoiceA == 1 ? "Ga kế tiếp (ID)" : "Số ray"), formChoiceA == 1 ? "VD: 106" : "VD: 2"};
-        defs[2] = {"Bắt đầu", "D+1 02:00"};
-        defs[3] = {"Kết thúc", "D+1 04:00"};
+        title = "Thêm lịch bảo trì";
+        subtitle = formChoiceA == 3 ? "Cho phép thông qua và dừng kỹ thuật, tạm ngừng đón trả khách." : "Tàu sẽ được điều phối tránh khoảng thời gian này.";
+        submit = "Lưu và điều phối lại";
+        defs[0] = {formChoiceA == 1 ? "Ga đầu khu gian (ID)" : "ID ga", "Chọn ga"};
+        defs[1] = {formChoiceA == 1 ? "Ga kế tiếp (ID)" : "Số ray", formChoiceA == 1 ? "Chọn ga kế tiếp" : "VD: 2"};
+        defs[2] = {"Bắt đầu", Calendar::date(Calendar::epochDay + 1) + " 02:00"};
+        defs[3] = {"Kết thúc", Calendar::date(Calendar::epochDay + 1) + " 04:00"};
         fields = 4;
         hasChoiceA = true;
         height = 420.0f;
@@ -1165,15 +1387,15 @@ void RailwayApp::drawForm() {
         title = "Báo tàu trễ";
         subtitle = "Các ga phía sau được dời giờ và tái lập lịch";
         submit = "Báo trễ";
-        defs[0] = {"Tàu", "VD: SE1"};
-        defs[1] = {"ID ga bắt đầu trễ", "VD: 102"};
+        defs[0] = {"Tàu", "Chọn tàu"};
+        defs[1] = {"ID ga bắt đầu trễ", "Chọn ga"};
         defs[2] = {"Số phút trễ", "VD: 30"};
         fields = 3;
         break;
     case FormKind::EditStop:
-        title = "Điều chỉnh lịch dừng";
+        title = formPass ? "Khôi phục điểm dừng" : "Điều chỉnh lịch dự kiến";
         subtitle = "Tàu " + formTrain + " tại ga " + model.nameOf(formStation);
-        submit = "Lưu và chạy lại điều phối";
+        submit = formPass ? "Khôi phục và điều phối" : "Lưu và điều phối";
         {
             const SimStation* station = model.findStation(formStation);
             const int rows = station ? (min(station->tracks, 12) + 1) / 2 : 1;
@@ -1209,6 +1431,9 @@ void RailwayApp::drawForm() {
     const float gap = 16.0f;
     const float colW = (bodyW - gap) / 2.0f;
     int focusable = fields;
+    const bool selectorWasOpen = formDropdown >= 0;
+    float selectorX = 0.0f, selectorY = 0.0f, selectorWidth = 0.0f;
+    if (selectorWasOpen) ui.setInputEnabled(false);
 
     if (formKind == FormKind::Confirm) {
         ui.textFit(bodyX, y + 16.0f, confirmText, FontRegular, 15.0f, Palette::Ink, bodyW);
@@ -1223,8 +1448,8 @@ void RailwayApp::drawForm() {
         y += 76.0f;
         ui.text(bodyX, y + 8.0f, "Giờ đến", FontSemi, 15.0f, Palette::Ink);
         ui.text(bodyX + colW + gap, y + 8.0f, "Giờ đi", FontSemi, 15.0f, Palette::Ink);
-        ui.field(FIELD_BASE, bodyX, y + 20.0f, colW, 60.0f, formValues[0], "", FontCondSemi, 34.0f);
-        ui.field(FIELD_BASE + 1, bodyX + colW + gap, y + 20.0f, colW, 60.0f, formValues[1], "", FontCondSemi, 34.0f);
+        ui.field(FIELD_BASE, bodyX, y + 20.0f, colW, 60.0f, formValues[0], "", FontCondSemi, 25.0f);
+        ui.field(FIELD_BASE + 1, bodyX + colW + gap, y + 20.0f, colW, 60.0f, formValues[1], "", FontCondSemi, 25.0f);
         y += 92.0f;
 
         const SimTrain* train = nullptr;
@@ -1236,17 +1461,17 @@ void RailwayApp::drawForm() {
             for (int s = 0; s < train->stopCount; ++s) {
                 if (train->stops[s].stationID != formStation) continue;
                 if (s > 0) {
-                    hint = "Từ " + formatMinute(train->stops[s - 1].departure) + " (rời " + model.nameOf(train->stops[s - 1].stationID) + ")";
+                    hint = "Từ " + formatMinute(train->stops[s - 1].plannedDeparture) + " (rời " + model.nameOf(train->stops[s - 1].stationID) + ")";
                 }
                 if (s + 1 < train->stopCount) {
-                    hint += string(hint.empty() ? "Đến " : " đến ") + formatMinute(train->stops[s + 1].arrival) +
+                    hint += string(hint.empty() ? "Đến " : " đến ") + formatMinute(train->stops[s + 1].plannedArrival) +
                             " (đến " + model.nameOf(train->stops[s + 1].stationID) + ")";
                 }
             }
         }
         ui.textFit(bodyX, y, hint + ".", FontRegular, 14.0f, Palette::Muted, bodyW);
         y += 18.0f;
-        ui.text(bodyX, y, "Ngày sau ghi dạng D+1 01:00.", FontRegular, 14.0f, Palette::Muted);
+        ui.text(bodyX, y, "Định dạng DD/MM/YYYY HH:mm", FontRegular, 14.0f, Palette::Muted);
         y += 26.0f;
 
         ui.text(bodyX, y, "Ray sử dụng tại " + model.nameOf(formStation), FontSemi, 15.0f, Palette::Ink);
@@ -1255,7 +1480,7 @@ void RailwayApp::drawForm() {
         const int tracks = station ? min(station->tracks, 12) : 1;
         int typedArrival = 0;
         int typedDeparture = 0;
-        const bool timesOk = parseTime(formValues[0], formDayA, typedArrival) && parseTime(formValues[1], formDayB, typedDeparture);
+        const bool timesOk = parseTime(formValues[0], typedArrival) && parseTime(formValues[1], typedDeparture);
         const float cellH = 40.0f;
         for (int r = 1; r <= tracks; ++r) {
             const int index = r - 1;
@@ -1271,7 +1496,7 @@ void RailwayApp::drawForm() {
                         const SimStop& stop = other.stops[s];
                         if (stop.stationID == formStation && stop.track == r &&
                             stop.arrival <= typedDeparture && stop.departure >= typedArrival) {
-                            occupant = other.code + " " + formatMinute(stop.arrival % 1440) + " – " + formatMinute(stop.departure % 1440);
+                            occupant = other.code + " " + formatMinute(stop.arrival).substr(11) + " – " + formatMinute(stop.departure).substr(11);
                             busy = true;
                             break;
                         }
@@ -1296,28 +1521,67 @@ void RailwayApp::drawForm() {
         ui.text(bodyX, y + 6.0f, "Khi lưu, hệ thống chạy lại điều phối toàn tuyến và ghi vào trains.txt.", FontRegular, 14.0f, Palette::Muted);
     } else {
         if (formKind == FormKind::CloseResource) {
-            const char* const labels[3] = {"Ga", "Khu gian", "Ray"};
-            for (int i = 0; i < 3; ++i) {
-                if (ui.button(9400 + i, bodyX + i * 96.0f, y, 96.0f, 44.0f, labels[i], ButtonStyle::Segment, formChoiceA == i)) formChoiceA = i;
+            const char* const labels[4] = {"Phong tỏa ga", "Khu gian", "Ray", "Ngừng đón khách"};
+            for (int i = 0; i < 4; ++i) {
+                if (ui.button(9400 + i, bodyX + i * 116.0f, y, i == 3 ? 148.f : 116.f, 44.0f, labels[i], ButtonStyle::Segment, formChoiceA == i) &&
+                    formChoiceA != i) {
+                    formChoiceA = i;
+                    formValues[1].clear();
+                    formError.clear();
+                    if (ui.focused() == FIELD_BASE + 1) ui.clearFocus();
+                }
             }
+            defs[0].label = formChoiceA == 1 ? "Ga đầu khu gian (ID)" : "ID ga";
+            defs[1] = {formChoiceA == 1 ? "Ga kế tiếp (ID)" : "Số ray", formChoiceA == 1 ? "Chọn ga kế tiếp" : "VD: 2"};
             y += 60.0f;
         }
+        const bool singleStation = formKind == FormKind::CloseResource && (formChoiceA == 0 || formChoiceA == 3);
         for (int i = 0; i < fields; ++i) {
+            if (singleStation && i == 1) continue;
             const bool wide = formKind == FormKind::AddTrain || (formKind == FormKind::AddCarriage && i == 2) ||
-                              (formKind == FormKind::ReportDelay && i == 2);
+                              (formKind == FormKind::ReportDelay && i == 2) || (singleStation && i == 0);
             const float cx = wide ? bodyX : bodyX + (i % 2) * (colW + gap);
             const float cw = wide ? bodyW : colW;
-            const bool disabled = formKind == FormKind::CloseResource && i == 1 && formChoiceA == 0;
-            ui.text(cx, y + 8.0f, defs[i].label, FontSemi, 15.0f, disabled ? Palette::Muted : Palette::Ink);
-            ui.field(FIELD_BASE + i, cx, y + 20.0f, cw, 44.0f, formValues[i], disabled ? "" : defs[i].hint, FontRegular, 15.0f, disabled);
+            ui.text(cx, y + 8.0f, defs[i].label, FontSemi, 15.0f, Palette::Ink);
+            if (isSelector(i)) {
+                const float fy = y + 20.0f;
+                const bool hovered = ui.hovered(cx, fy, cw, 44.0f);
+                if (!selectorWasOpen && (ui.clicked(cx, fy, cw, 44.0f) ||
+                    (ui.focused() == FIELD_BASE + i && ui.keyEnter()))) {
+                    openSelector(i);
+                    ui.setInputEnabled(false);
+                }
+                const bool active = ui.focused() == FIELD_BASE + i;
+                ui.rect(cx, fy, cw, 44.0f, hovered ? Palette::Ground : Palette::White);
+                ui.frame(cx, fy, cw, 44.0f, active ? 2.0f : 1.0f, active ? Palette::Blue : Palette::Ink);
+                const string label = selectorLabel(i);
+                ui.textFit(cx + 10, fy + 22, label.empty() ? defs[i].hint : label,
+                           FontRegular, 15.0f, label.empty() ? Palette::Muted : Palette::Ink, cw - 44);
+                const float arrowX = cx + cw - 19, arrowY = fy + 22;
+                const float direction = formDropdown == i ? -1.0f : 1.0f;
+                ui.line(arrowX - 5, arrowY - 2 * direction, arrowX, arrowY + 3 * direction, 1.5f, Palette::Ink);
+                ui.line(arrowX, arrowY + 3 * direction, arrowX + 5, arrowY - 2 * direction, 1.5f, Palette::Ink);
+                if (hovered) ui.markHand();
+                if (formDropdown == i) {
+                    selectorX = cx;
+                    selectorY = fy + 44.0f;
+                    selectorWidth = cw;
+                }
+            } else {
+                ui.field(FIELD_BASE + i, cx, y + 20.0f, cw, 44.0f, formValues[i], defs[i].hint);
+            }
             if (wide || i % 2 == 1 || i == fields - 1) y += 78.0f;
         }
         if (hasChoiceA && (formKind == FormKind::AddTrain || formKind == FormKind::EditTrain)) {
             ui.text(bodyX, y + 2.0f, "Hướng chạy", FontSemi, 15.0f, Palette::Ink);
-            const char* const labels[2] = {"Bắc → Nam", "Nam → Bắc"};
-            for (int i = 0; i < 2; ++i) {
-                if (ui.button(9410 + i, bodyX + i * 120.0f, y + 14.0f, 120.0f, 44.0f, labels[i], ButtonStyle::Segment, formChoiceA == i)) formChoiceA = i;
-            }
+            const string code = formKind == FormKind::AddTrain ? trim(formValues[0]) : formTrain;
+            const int direction = Train::inferDirectionFromCode(code);
+            const string label = direction < 0 ? "Nhập mã kết thúc bằng số" :
+                direction == 1 ? "Bắc → Nam (số lẻ)" : "Nam → Bắc (số chẵn)";
+            ui.rect(bodyX, y + 14.0f, bodyW, 44.0f, Palette::Ground);
+            ui.frame(bodyX, y + 14.0f, bodyW, 44.0f, 1.0f, Palette::Rule);
+            ui.text(bodyX + 10.0f, y + 36.0f, label, FontSemi, 15.0f,
+                    direction < 0 ? Palette::Muted : Palette::Ink);
             y += 70.0f;
         }
         if (hasChoiceB) {
@@ -1332,10 +1596,10 @@ void RailwayApp::drawForm() {
         }
     }
 
-    if (ui.keyTab() && focusable > 0) {
+    if (formDropdown < 0 && ui.keyTab() && focusable > 0) {
         int current = ui.focused() - FIELD_BASE;
         current = (current + 1) % focusable;
-        if (formKind == FormKind::CloseResource && current == 1 && formChoiceA == 0) current = 2;
+        if (formKind == FormKind::CloseResource && current == 1 && (formChoiceA == 0 || formChoiceA == 3)) current = 2;
         ui.focus(FIELD_BASE + current);
     }
 
@@ -1345,7 +1609,17 @@ void RailwayApp::drawForm() {
     }
     float submitW = bodyW - 124.0f;
     float submitX = bodyX;
-    if (formKind == FormKind::EditCarriage) {
+    if (formKind == FormKind::EditStation) {
+        if (ui.button(9502, bodyX, buttonY, 140.0f, 48.0f, "Xóa ga", ButtonStyle::Danger)) {
+            confirmAction = ConfirmAction::RemoveStation;
+            confirmText = "Xóa ga " + model.nameOf(formStation) + "? Tàu mất điểm tránh và sẽ được điều phối lại.";
+            openForm(FormKind::Confirm);
+            ui.clearFocus();
+            return;
+        }
+        submitX += 152.0f;
+        submitW -= 152.0f;
+    } else if (formKind == FormKind::EditCarriage) {
         if (ui.button(9502, bodyX, buttonY, 140.0f, 48.0f, "Xóa toa", ButtonStyle::Danger)) {
             confirmAction = ConfirmAction::RemoveCarriage;
             confirmText = "Xóa toa " + to_string(formCarriageNo) + " của tàu " + formTrain + "?";
@@ -1357,9 +1631,9 @@ void RailwayApp::drawForm() {
         submitX += 152.0f;
         submitW -= 152.0f;
     } else if (formKind == FormKind::EditStop) {
-        if (ui.button(9502, bodyX, buttonY, 140.0f, 48.0f, "Bãi bỏ điểm dừng", ButtonStyle::Danger)) {
+        if (!formPass && ui.button(9502, bodyX, buttonY, 140.0f, 48.0f, "Bỏ đón khách", ButtonStyle::Danger)) {
             confirmAction = ConfirmAction::RemoveStop;
-            confirmText = "Bãi bỏ điểm dừng " + model.nameOf(formStation) + " của tàu " + formTrain + "?";
+            confirmText = formTrain + " sẽ qua " + model.nameOf(formStation) + " và chỉ dừng khi cần điều phối. Tiếp tục?";
             formKind = FormKind::Confirm;
             formError.clear();
             ui.clearFocus();
@@ -1370,6 +1644,11 @@ void RailwayApp::drawForm() {
     }
     const bool submitted = ui.button(9500, submitX, buttonY, submitW, 48.0f, submit, ButtonStyle::Solid);
     const bool cancelled = ui.button(9501, bodyX + bodyW - 112.0f, buttonY, 112.0f, 48.0f, "Hủy", ButtonStyle::OutlineInk);
+    if (formDropdown >= 0) {
+        ui.setInputEnabled(true);
+        drawSelectorList(selectorX, selectorY, selectorWidth, selectorWasOpen);
+        return;
+    }
     if (cancelled || ui.keyEscape()) {
         closeForm();
     } else if (submitted || ui.keyEnter()) {
@@ -1396,13 +1675,14 @@ bool RailwayApp::frame(sf::RenderTarget& target, float dt) {
     case AppScreen::Chart: drawChart(); break;
     }
     ui.setInputEnabled(true);
-    if (formKind != FormKind::None) drawForm();
+    // Chờ khung hình tiếp theo để cú nhấp mở biểu mẫu không kích hoạt nút bên trong.
+    if (modal && formKind != FormKind::None) drawForm();
     drawNotice();
     ui.endFrame();
     return running;
 }
 
-void GuiMenu::runGUIMenu(StationList& stationList, TrainList& trainList) {
+void GuiMenu::runGUIMenu(StationList& stationList, TrainList& trainList, const string& scheduleDirectory) {
     sf::ContextSettings settings;
     settings.stencilBits = 8;
     settings.antiAliasingLevel = 8;
@@ -1410,7 +1690,7 @@ void GuiMenu::runGUIMenu(StationList& stationList, TrainList& trainList) {
                             sf::Style::Default, sf::State::Windowed, settings);
     window.setFramerateLimit(60);
 
-    RailwayApp* app = new RailwayApp(stationList, trainList);
+    RailwayApp* app = new RailwayApp(stationList, trainList, scheduleDirectory);
     app->init();
 
     const optional<sf::Cursor> arrow = sf::Cursor::createFromSystem(sf::Cursor::Type::Arrow);

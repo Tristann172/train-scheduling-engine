@@ -164,7 +164,7 @@ LinkedList<TrainNode*>::Node* TrainList::getHead() const {
 }
 
 bool TrainList::addTrain(const string& code, int direction, int priority) {
-    if (code.empty() || (direction != 0 && direction != 1) ||
+    if ((direction != 0 && direction != 1) || Train::inferDirectionFromCode(code) != direction ||
         priority < -1 || priority > 3 ||
         trainsByCode.find(code)) return false;
     TrainNode* newNode = Train::createTrain(code, direction, priority);
@@ -183,6 +183,7 @@ bool TrainList::updateTrain(const string& code, int direction, int priority,
                             const StationList* stationList) {
     TrainNode* train = findTrainByCode(code);
     if (!train || !stationList || (direction != 0 && direction != 1) ||
+        Train::inferDirectionFromCode(code) != direction ||
         priority < -1 || priority > 3) {
         return false;
     }
@@ -279,7 +280,7 @@ bool TrainList::addStopScheduleToTrain(const string& code, int stationID,
     StationNode* previousStation = tail && stationList
         ? stationList->findStationByID(tail->getStationID()) : nullptr;
     if (!train || !station || track > station->getMaxTracks() ||
-        (tail && (arrival < tail->getDepartureMinute() || !previousStation ||
+        (tail && (arrival < tail->plannedDeparture || !previousStation ||
             (train->getDirection() == 1
                 ? station->getKmMarker() <= previousStation->getKmMarker()
                 : station->getKmMarker() >= previousStation->getKmMarker())))) return false;
@@ -307,18 +308,16 @@ bool TrainList::updateStopSchedule(const string& code, int stationID, int arriva
         ? stationList->findStationByID(previous->getStationID()) : nullptr;
     StationNode* nextStation = next && stationList
         ? stationList->findStationByID(next->getStationID()) : nullptr;
-    if ((previous && (arrival < previous->getDepartureMinute() || !previousStation ||
+    if ((previous && (arrival < previous->plannedDeparture || !previousStation ||
             (train->getDirection() == 1
                 ? station->getKmMarker() <= previousStation->getKmMarker()
                 : station->getKmMarker() >= previousStation->getKmMarker()))) ||
-        (next && (departure > next->getArrivalMinute() || !nextStation ||
+        (next && (departure > next->plannedArrival || !nextStation ||
             (train->getDirection() == 1
                 ? station->getKmMarker() >= nextStation->getKmMarker()
                 : station->getKmMarker() <= nextStation->getKmMarker())))) return false;
 
-    target->data->setArrivalMinute(arrival);
-    target->data->setDepartureMinute(departure);
-    target->data->setTrackUsed(track);
+    *target->data = StopSchedule(stationID, arrival, departure, track);
     train->bumpScheduleRevision();
     ++structureRevision;
     return true;
@@ -329,11 +328,41 @@ bool TrainList::removeStopSchedule(const string& code, int stationID) {
     if (!train || train->schedule.getSize() <= 2) return false;
     LinkedList<StopScheduleNode*>::Node* target = train->getHeadSchedule();
     while (target && target->data->getStationID() != stationID) target = target->next;
-    if (!target) return false;
-    delete target->data;
-    train->schedule.removeNode(target);
+    if (!target || !target->next || target == train->getHeadSchedule() || target->data->pass) return false;
+    auto& stop = *target->data;
+    const int dwell = stop.plannedDeparture - stop.plannedArrival;
+    stop.pass = true;
+    stop.plannedDeparture = stop.plannedArrival;
+    for (auto* next = target->next; next; next = next->next) {
+        next->data->plannedArrival -= dwell;
+        next->data->plannedDeparture -= dwell;
+    }
     train->bumpScheduleRevision();
     ++structureRevision;
+    return true;
+}
+
+bool TrainList::retireStation(int id, StationList& stations) {
+    if (hasMaintenanceForStation(id)) return false;
+    for (auto* row = trains.getHead(); row; row = row->next) {
+        auto* first = row->data->getHeadSchedule();
+        auto* last = row->data->getTailSchedule();
+        if (first && (first->data->stationID == id || last->data->stationID == id)) return false;
+    }
+    if (!stations.removeStation(id)) return false;
+    for (auto* row = trains.getHead(); row; row = row->next) {
+        auto* train = row->data;
+        for (auto* node = train->getHeadSchedule(); node; node = node->next) {
+            if (node->data->stationID != id) continue;
+            if (!node->data->pass) removeStopSchedule(train->getTrainCode(), id);
+            delete node->data;
+            train->schedule.removeNode(node);
+            train->bumpScheduleRevision();
+            break;
+        }
+    }
+    ++structureRevision;
+    resolveConflictAndScheduleSiding(&stations);
     return true;
 }
 
@@ -358,7 +387,7 @@ bool TrainList::hasTrackAbove(int stationID, int track) const {
 bool TrainList::hasMaintenanceForStation(int stationID) const {
     for (int i = 0; i < maintenanceCount; ++i) {
         const MaintenanceWindow& window = maintenanceWindows[i];
-        if ((window.resourceType == 0 || window.resourceType == 2) &&
+        if ((window.resourceType != 1) &&
             window.firstID == stationID) return true;
         if (window.resourceType == 1 &&
             (window.firstID == stationID || window.secondID == stationID)) return true;
@@ -390,6 +419,7 @@ bool TrainList::addMaintenance(const string& resource, int firstID, int secondID
     if (resource == "STATION") type = 0;
     else if (resource == "BLOCK") type = 1;
     else if (resource == "TRACK") type = 2;
+    else if (resource == "SERVICE") type = 3;
     if (type < 0 || firstID <= 0 || startMinute < 0 ||
         endMinute <= startMinute ||
         (type == 2 && secondID < 1) ||
@@ -417,6 +447,7 @@ bool TrainList::removeMaintenance(const string& resource, int firstID, int secon
     if (resource == "STATION") type = 0;
     else if (resource == "BLOCK") type = 1;
     else if (resource == "TRACK") type = 2;
+    else if (resource == "SERVICE") type = 3;
     if (type < 0) return false;
     if (type == 1 && firstID > secondID) {
         const int temp = firstID;
@@ -444,6 +475,7 @@ bool TrainList::isUnderMaintenanceAt(const string& resource, int firstID,
     if (resource == "STATION") type = 0;
     else if (resource == "BLOCK") type = 1;
     else if (resource == "TRACK") type = 2;
+    else if (resource == "SERVICE") type = 3;
     if (type < 0) return false;
     if (type == 1 && firstID > secondID) {
         const int temp = firstID;
@@ -533,6 +565,11 @@ int TrainList::findAvailableSidingTrack(int stationID, int arrival, int departur
 void TrainList::resolveConflictAndScheduleSiding(StationList* stationList) {
     if (!stationList) return;
 
+    // Rebuild from user input so reopening a resource also removes its delays.
+    for (auto* row = trains.getHead(); row; row = row->next) {
+        for (auto* node = row->data->getHeadSchedule(); node; node = node->next)
+            node->data->resetSchedule();
+    }
     const int SAFETY_HEADWAY = 10;
     for (LinkedList<TrainNode*>::Node* trainNode = trains.getHead();
          trainNode; trainNode = trainNode->next) {
@@ -606,7 +643,8 @@ void TrainList::resolveConflictAndScheduleSiding(StationList* stationList) {
                         bool underRepair = false;
                         for (int i = 0; i < maintenanceCount; ++i) {
                             const MaintenanceWindow& repair = maintenanceWindows[i];
-                            if ((repair.resourceType == 0 && repair.firstID == current.stationID) ||
+                            if ((repair.resourceType == 0 && repair.firstID == current.stationID &&
+                                 current.time < repair.endMinute && repair.startMinute < current.endTime) ||
                                 (repair.resourceType == 2 && repair.firstID == current.stationID &&
                                  repair.secondID == track &&
                                  current.time < repair.endMinute &&
@@ -648,6 +686,36 @@ void TrainList::resolveConflictAndScheduleSiding(StationList* stationList) {
             current.train->bumpScheduleRevision();
             pushTrainEvents(events, current.train, sequence, SAFETY_HEADWAY, current.time);
             continue;
+        }
+
+        if (current.type == 0 && !current.stop->pass) {
+            auto* stop = current.stop;
+            const int dwell = stop->plannedDeparture - stop->plannedArrival;
+            int available = dwell;
+            bool suspended = false;
+            // Chỉ xét khoảng đón khách dự kiến kể từ lúc tàu đến.
+            // Thời gian chờ điều phối sau đó không làm mất lượt đón khách đã hoàn thành.
+            for (int i = 0; i < maintenanceCount; ++i) {
+                const auto& window = maintenanceWindows[i];
+                if (window.resourceType != 3 || window.firstID != current.stationID ||
+                    current.time >= window.endMinute ||
+                    window.startMinute >= current.time + max(1, dwell)) continue;
+                suspended = true;
+                available = min(available, max(0, window.startMinute - current.time));
+            }
+            const int delta = available - stop->commercialMinutes;
+            stop->commercialMinutes = available;
+            stop->suspended = suspended;
+            // Ga đầu/cuối giữ nguyên giờ vận hành; ở ga trung gian chỉ bỏ phần
+            // đón khách bị hạn chế, không bỏ phần chờ tài nguyên.
+            auto* train = current.train;
+            if (delta && train->getHeadSchedule()->data != stop &&
+                train->getTailSchedule()->data != stop) {
+                train->applyDelayPropagation(current.stationID, delta, false);
+                train->bumpScheduleRevision();
+                pushTrainEvents(events, train, sequence, SAFETY_HEADWAY, current.time);
+            }
+            if (!isCurrentEvent(current)) continue;
         }
 
         ResourceKey resKey = getEventKey(current);
@@ -766,8 +834,13 @@ bool TrainList::applyDelayAndReschedule(const string& trainCode, int fromStation
     addConflictLog("[Sự cố] " + trainCode + " bị trễ +" +
                    to_string(delayMinutes) + " phút từ Ga " +
                    to_string(fromStationID));
-    const bool delayed =
-        train->applyDelayPropagation(fromStationID, delayMinutes, true);
+    bool delayed = false;
+    for (auto* node = train->getHeadSchedule(); node; node = node->next) {
+        if (node->data->stationID == fromStationID) delayed = true;
+        if (!delayed) continue;
+        node->data->plannedArrival += delayMinutes;
+        node->data->plannedDeparture += delayMinutes;
+    }
     if (delayed) {
         resolveConflictAndScheduleSiding(stationList);
     }

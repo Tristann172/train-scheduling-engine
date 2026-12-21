@@ -86,6 +86,8 @@ void Canvas::feed(const sf::Event& event) {
         if (key->code == sf::Keyboard::Key::Enter) enterPressed = true;
         else if (key->code == sf::Keyboard::Key::Escape) escapePressed = true;
         else if (key->code == sf::Keyboard::Key::Tab) tabPressed = true;
+        else if (key->code == sf::Keyboard::Key::Up) upPressed = true;
+        else if (key->code == sf::Keyboard::Key::Down) downPressed = true;
         else if (key->code == sf::Keyboard::Key::Space) spacePressed = true;
         else if (key->code == sf::Keyboard::Key::Left) leftPressed = true;
         else if (key->code == sf::Keyboard::Key::Right) rightPressed = true;
@@ -124,6 +126,8 @@ void Canvas::endFrame() {
     enterPressed = false;
     escapePressed = false;
     tabPressed = false;
+    upPressed = false;
+    downPressed = false;
     spacePressed = false;
     leftPressed = false;
     rightPressed = false;

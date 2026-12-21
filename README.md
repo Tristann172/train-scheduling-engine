@@ -24,8 +24,9 @@ arrays and linked nodes are owned and released by their respective classes.
 
 Thời gian lịch trình là **số phút tuyệt đối tính từ ngày 0**; ví dụ `1500`
 là ngày kế tiếp lúc `01:00`. Mô phỏng chạy từ chuyến sớm nhất đến hết lịch
-trình, không quay vòng sau 1440 phút. Bảng lịch và đồng hồ hiển thị ngày dạng
-`D+1 01:00`.
+trình, không quay vòng sau 1440 phút. Bảng lịch và đồng hồ hiển thị ngày thực tế.
+Trong **Nhà ga**, nút **Mốc** dời toàn bộ lịch theo ngày được chọn.
+Mặc định là 10/11/2026. Mốc được lưu ở dòng `EPOCH|DD/MM/YYYY` trong `trains.txt`.
 
 Toàn bộ thao tác thêm/sửa/xóa được thực hiện trên giao diện SFML. Các ràng buộc
 về tính duy nhất, thứ tự ga theo hướng tàu, thời gian đến/rời và sức chứa ray
@@ -54,20 +55,84 @@ Thanh trên cùng có các màn sau, cửa sổ có thể phóng to tùy ý mà 
   tua 15 phút.
 - **Đồ thị**: tiến trình từng tàu so với lịch công bố và lý do tàu phải chờ.
 
-Giờ nhập theo dạng `09:20` hoặc `D+1 01:00`.
+Nhập ngày giờ dạng `DD/MM/YYYY HH:mm`, ví dụ `11/11/2026 01:00`.
+
+- Trong **Tàu & lịch trình**, chọn một ga trung gian rồi bấm **Bỏ đón khách**.
+  Ga vẫn dùng để tránh tàu. Chọn lại dòng này để khôi phục và nhập giờ dừng.
+- Trong **Bảo trì & sự cố → Thêm lịch bảo trì**, chọn **Ngừng đón khách**
+  để áp dụng cho mọi tàu trong khoảng bảo trì (`MAINTENANCE|SERVICE|ga|0|bắt_đầu|kết_thúc`).
+  Tàu vẫn có thể thông qua hoặc dừng kỹ thuật.
+- Xóa ga trung gian sẽ nối hai khu gian và điều phối lại. Cần xử lý trước
+  các lịch bảo trì liên quan và các chuyến lấy ga đó làm điểm đầu hoặc cuối.
+- Dòng `STOP` lưu giờ và ray dự kiến, thêm `|PASS` nếu đã bỏ đón khách.
+  Mỗi lần điều phối, hệ thống tính lại giờ thực tế từ lịch dự kiến.
+  Với dữ liệu cũ, các giờ đã ghi trong file được dùng làm lịch dự kiến.
 
 ## Dữ liệu
 
 - `data/stations.txt`, `data/trains.txt`: dữ liệu vận hành, chương trình tự ghi
   lại sau khi điều phối hoặc CRUD trên giao diện.
-- `data/timetable_base.txt`: lịch công bố để so sánh độ trễ, chương trình chỉ đọc. Giờ
-  SE1 đến SE4 lấy từ công cụ tra cứu của Đường sắt Việt Nam ngày 08/11/2026, ngày 0
-  là 10/11/2026.
+- `data/timetable_base.txt`: lịch dự kiến để so sánh độ trễ, chương trình chỉ đọc.
+- `data/schedules/previous/`: bản lưu lịch vận hành cũ, gồm SE1 đến SE4,
+  dữ liệu ga và lịch công bố tra cứu ngày 08/11/2026, ngày mốc 10/11/2026.
+- `data/schedules/test/`: bản mẫu của lịch kiểm thử đang được sử dụng,
+  gồm 7 tàu với lịch giả lập và ngày mốc 21/12/2026.
 - Số ray trong `data/stations.txt` là số ước lượng từ OpenStreetMap, không phải số liệu
-  chính thức. Hai lịch bảo trì mẫu được lưu trong `data/trains.txt`.
+  chính thức. Các khoảng bảo trì được lưu trong `data/trains.txt`.
 - `data/map_data.txt`: đường bờ biển và đường ray lấy từ Natural Earth, tọa độ ga đối
   chiếu với OpenStreetMap. Ga mới được đặt lên tuyến theo lý trình.
 - `assets/fonts`: font Barlow và Arial (giấy phép SIL OFL của Barlow xem `OFL.txt`).
+
+## Kiểm thử lịch chạy mẫu
+
+Lịch thử ngày 21–22/12/2026 có 7 tàu đi qua 18 ga thực hiện các tình huống sau.
+
+| Tình huống | Tàu và vị trí | Kết quả ban đầu sau điều phối |
+|---|---|---|
+| Bảo trì một ray | SE11 tại Phủ Lý | Đổi ray 1 sang ray 2, đón khách 09:00–09:05 |
+| Ngừng đón khách và đóng khu gian | SE11 tại Nam Định | Dừng kỹ thuật 09:40–10:35 |
+| Ngừng đón khách | SE11 tại Ninh Bình | Thông qua lúc 11:10 |
+| Hai ray cùng bảo trì | TN13 tại Tam Kỳ | Chờ ở Đà Nẵng đến 10:40, vào Tam Kỳ lúc 12:00 |
+| Phong tỏa ga | SE17 tại Huế | Chờ ở Đông Hà, đến Huế lúc 18:30 |
+| Xung đột cùng chiều | TN11 và SE11 | TN11 chờ tại Hà Nội, xuất phát lúc 09:10 |
+| Xung đột ngược chiều và ưu tiên | HH12 và SE17 | HH12 chờ SE17 đến Đà Nẵng, xuất phát lúc 21:20 |
+| Hành trình qua ngày | SE13 tại Tuy Hòa | Thông qua lúc 00:10 ngày 22/12 |
+| Chạy theo lịch | SE15 | Đến Đồng Hới lúc 22:55 đúng lịch |
+
+Trong **Bảo trì & sự cố**, mở lại ray 1 tại Phủ Lý để SE11 về ray dự kiến,
+hoặc báo SE15 trễ 20 phút tại Vinh để xem lịch được dời tiếp đến Đồng Hới.
+Có thể thử bỏ đón khách của SE13 tại Dĩ An hoặc xóa ga Biên Hòa để kiểm tra
+quy trình điều phối sau thay đổi. Nếu xóa ga Huế hoặc Hà Nội, ứng dụng sẽ chặn
+vì tương ứng còn lịch bảo trì hoặc có chuyến lấy ga đó làm ga đầu.
+
+Muốn khôi phục một lịch mẫu, lưu và thoát chương trình trước, rồi chạy một trong
+hai lệnh sau từ thư mục gốc của dự án. Mỗi lệnh thay toàn bộ ba file dữ liệu đang dùng.
+
+```powershell
+# Khôi phục lịch vận hành cũ
+Copy-Item data/schedules/previous/*.txt -Destination data -Force
+# Đặt lại lịch kiểm thử về trạng thái ban đầu
+Copy-Item data/schedules/test/*.txt -Destination data -Force
+```
+
+## Bộ đánh giá ngày 22–23/12/2026
+
+Mã tàu kết thúc bằng số lẻ chạy Bắc → Nam, số chẵn chạy Nam → Bắc.
+Giao diện tự xác định hướng từ mã. Khi nạp bộ lịch cũ có mã chưa khớp,
+chương trình đồng bộ mã giữa lịch tàu và lịch tham chiếu, giữ nguyên hướng
+và các mốc giờ; bản gốc được lưu với hậu tố `.before-direction`.
+
+Bộ lịch mới gồm 8 tàu và 11 khoảng hạn chế. Xem danh sách kịch bản, giờ dự kiến
+và kết quả sau điều phối tại [data/schedules/evaluation/README.md](data/schedules/evaluation/README.md).
+
+Sau khi biên dịch, có thể chọn thư mục dữ liệu riêng bằng tham số `--schedule`:
+
+```powershell
+.\bin\TrainScheduling.exe --schedule data/schedules/evaluation-parity-run
+```
+
+Các tệp trong `evaluation-parity-run` được cập nhật khi thao tác, nên có thể lấy lại
+bộ mẫu từ thư mục `evaluation` sau khi thoát ứng dụng.
 
 ## Biên dịch
 
@@ -90,3 +155,4 @@ Chạy từ thư mục gốc của dự án để các đường dẫn dữ li�
 Với lệnh MinGW, chạy `.\bin\TrainScheduling.exe`; với CMake chạy
 `.\build\bin\TrainScheduling.exe`. CMake tự sao chép SFML DLL cạnh file chạy.
 Có thể đặt `SFML_DIR` trỏ tới thư mục cấu hình SFML của máy. Với MSVC cần bật `/utf-8`.
+

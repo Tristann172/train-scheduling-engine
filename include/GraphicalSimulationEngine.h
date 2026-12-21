@@ -27,6 +27,17 @@ struct SimStation {
 };
 
 struct SimStop {
+    bool pass, suspended;
+    int plannedArrival, plannedDeparture, plannedTrack;
+    int commercialMinutes;
+
+    std::string serviceLabel() const {
+        if (commercialMinutes > 0) {
+            return suspended && departure - arrival > commercialMinutes ? "Thương mại + KT" : "Thương mại";
+        }
+        if (!pass && !suspended) return "Thương mại";
+        return arrival == departure ? "Thông qua" : "Dừng kỹ thuật";
+    }
     int stationID;
     int arrival;
     int departure;

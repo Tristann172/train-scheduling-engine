@@ -1,3 +1,4 @@
+#include "Calendar.h"
 #include "GraphicalSimulationEngine.h"
 
 #include "StationList.h"
@@ -135,7 +136,8 @@ void fillLayer(sf::RenderTarget& target, const MapData& map, MapLayer layer, con
 }
 
 struct TrainMark {
-    float sx, sy, cx, cy, lx, ly, ax, ay;
+    float sx, sy, cx, cy, lx, ly;
+    bool placed = false;
     bool running;
     bool dashed;
     bool flip;
@@ -145,31 +147,72 @@ struct TrainMark {
     string brief;
 };
 
-void sortByY(TrainMark** list, int count) {
-    for (int i = 1; i < count; ++i) {
-        TrainMark* item = list[i];
-        int j = i - 1;
-        while (j >= 0 && list[j]->sy > item->sy) {
-            list[j + 1] = list[j];
-            --j;
-        }
-        list[j + 1] = item;
+constexpr int MAX_MAP_OBSTACLES = 3 * SIM_MAX_STATIONS + 2 * SIM_MAX_TRAINS + 8;
+
+// Ưu tiên vùng trống gần vị trí tàu và không chồng lên nhãn ga.
+bool placeTrainMark(TrainMark& mark, float w, float h,
+                    const sf::FloatRect* obstacles, int count) {
+    const float right = STAGE_W - w - 6.0f;
+    const float bottom = STAGE_H - h - 6.0f;
+    const float preferredX = mark.sx < STAGE_W / 2.0f ? right : 6.0f;
+    const float preferredY = clamp(mark.sy - h / 2.0f, 6.0f, bottom);
+    float best = numeric_limits<float>::max();
+    const auto consider = [&](float x, float y) {
+        const float score = abs(y - preferredY) + 0.5f * abs(x - preferredX) +
+                            0.25f * abs(x + w / 2.0f - mark.sx);
+        if (score >= best) return;
+        const sf::FloatRect card({x, y}, {w, h});
+        for (int i = 0; i < count; ++i)
+            if (card.findIntersection(obstacles[i])) return;
+        best = score;
+        mark.cx = x;
+        mark.cy = y;
+    };
+    consider(preferredX, preferredY);
+    for (float y = 6.0f; y <= bottom; y += 10.0f) {
+        for (float x = 6.0f; x <= right; x += 10.0f) consider(x, y);
+        consider(right, y);
     }
+    if (best == numeric_limits<float>::max()) return false;
+    mark.lx = clamp(mark.sx, mark.cx, mark.cx + w);
+    mark.ly = clamp(mark.sy, mark.cy, mark.cy + h);
+    return true;
 }
 
-// Xếp các nhãn tàu thành cột, đẩy nhau ra để không chồng lấn.
-void stackMarks(TrainMark** list, int count, float height, float gap, float shift) {
-    sortByY(list, count);
-    float y = -100000.0f;
+// Cắt đường dẫn tại vùng nhãn ga và các hộp thông tin để chữ luôn rõ.
+void drawMapLeader(Canvas& ui, float left, float top, const TrainMark& mark,
+                   const sf::FloatRect* obstacles, int count) {
+    struct Interval { float first, last; };
+    Interval blocked[MAX_MAP_OBSTACLES];
+    int size = 0;
+    const float dx = mark.lx - mark.sx, dy = mark.ly - mark.sy;
     for (int i = 0; i < count; ++i) {
-        y = max(max(list[i]->sy - height / 2.0f + shift, y + gap), 6.0f);
-        list[i]->cy = y;
+        const auto& box = obstacles[i];
+        float first = 0.0f, last = 1.0f;
+        const auto clip = [&](float origin, float delta, float low, float high) {
+            if (abs(delta) < 0.001f) return origin >= low && origin <= high;
+            float a = (low - origin) / delta, b = (high - origin) / delta;
+            if (a > b) swap(a, b);
+            first = max(first, a);
+            last = min(last, b);
+            return first < last;
+        };
+        if (clip(mark.sx, dx, box.position.x, box.position.x + box.size.x) &&
+            clip(mark.sy, dy, box.position.y, box.position.y + box.size.y))
+            blocked[size++] = {first, last};
     }
-    float floorY = STAGE_H - gap;
-    for (int i = count - 1; i >= 0; --i) {
-        if (list[i]->cy > floorY) list[i]->cy = floorY;
-        floorY = list[i]->cy - gap;
+    sort(blocked, blocked + size, [](const Interval& a, const Interval& b) { return a.first < b.first; });
+    const auto segment = [&](float a, float b) {
+        if (b <= a) return;
+        ui.line(left + mark.sx + dx * a, top + mark.sy + dy * a,
+                left + mark.sx + dx * b, top + mark.sy + dy * b, 1.5f, mark.color);
+    };
+    float cursor = 0.0f;
+    for (int i = 0; i < size; ++i) {
+        segment(cursor, blocked[i].first);
+        cursor = max(cursor, blocked[i].last);
     }
+    segment(cursor, 1.0f);
 }
 
 }
@@ -179,7 +222,7 @@ string formatMinute(double minute) {
     const int day = total / 1440;
     const int inDay = total % 1440;
     stringstream out;
-    if (day > 0) out << "D+" << day << " ";
+    out << Calendar::date(Calendar::epochDay + day) << " ";
     out << setfill('0') << setw(2) << inDay / 60 << ":" << setw(2) << inDay % 60;
     return out.str();
 }
@@ -236,6 +279,12 @@ void SimModel::rebuild(const StationList& stationList, const TrainList& trainLis
             out.arrival = stop->data->getArrivalMinute();
             out.departure = stop->data->getDepartureMinute();
             out.track = stop->data->getTrackUsed();
+            out.plannedArrival = stop->data->plannedArrival;
+            out.plannedDeparture = stop->data->plannedDeparture;
+            out.plannedTrack = stop->data->plannedTrack;
+            out.pass = stop->data->pass;
+            out.suspended = stop->data->suspended;
+            out.commercialMinutes = stop->data->commercialMinutes;
             out.baseDeparture = out.departure;
             out.hasBase = false;
             if (base) {
@@ -264,6 +313,7 @@ void SimModel::rebuild(const StationList& stationList, const TrainList& trainLis
         row.end = source.endMinute;
         if (row.type == 0) row.label = "Ga " + nameOf(row.first);
         else if (row.type == 1) row.label = "Khu gian " + nameOf(row.first) + " – " + nameOf(row.second);
+        else if (row.type == 3) row.label = "Ngừng đón trả khách tại " + nameOf(row.first);
         else row.label = "Ray " + to_string(row.second) + " ga " + nameOf(row.first);
     }
 }
@@ -291,8 +341,14 @@ int SimModel::stopDelay(const SimTrain& train, int stop) const {
 }
 
 int SimModel::addedWait(const SimTrain& train, int stop) const {
-    if (stop <= 0 || stop >= train.stopCount - 1) return 0;
-    return max(0, stopDelay(train, stop) - stopDelay(train, stop - 1));
+    if (stop < 0 || stop >= train.stopCount - 1) return 0;
+    const auto& here = train.stops[stop];
+    // Ga xuất phát giữ nguyên thời gian chuẩn bị theo lịch, kể cả khi
+    // quyền đón khách bị hạn chế. Chỉ tính phần đỗ kéo dài do điều phối.
+    const int scheduledDwell = stop == 0
+        ? here.plannedDeparture - here.plannedArrival
+        : here.commercialMinutes;
+    return max(0, here.departure - here.arrival - scheduledDwell);
 }
 
 string SimModel::waitReason(int trainIndex, int stop, int reference, bool longForm) const {
@@ -305,12 +361,35 @@ string SimModel::waitReason(int trainIndex, int stop, int reference, bool longFo
         const SimWindow& w = windowRows[i];
         const bool sameBlock = w.type == 1 && ((w.first == here.stationID && w.second == next.stationID) ||
                                                (w.second == here.stationID && w.first == next.stationID));
-        if (sameBlock && w.end >= here.departure) {
+        if (sameBlock && w.start < next.arrival && w.end >= here.departure) {
             return (longForm ? "Bảo trì khu gian " : "Chờ bảo trì ") + nameOf(w.first) + " – " + nameOf(w.second);
         }
         if (w.type == 0 && w.first == next.stationID && w.end >= next.arrival && w.start <= next.arrival) {
             return (longForm ? "Bảo trì ga " : "Chờ bảo trì ga ") + nameOf(w.first);
         }
+    }
+
+    const SimStation* nextStation = findStation(next.stationID);
+    const int expectedArrival = next.arrival - addedWait(train, stop);
+    if (nextStation && nextStation->tracks > 0 && expectedArrival < next.arrival) {
+        bool allTracksClosed = true;
+        for (int track = 1; track <= nextStation->tracks; ++track) {
+            bool closed = false;
+            for (int i = 0; i < windows; ++i) {
+                const SimWindow& w = windowRows[i];
+                if (w.type == 2 && w.first == next.stationID && w.second == track &&
+                    w.start <= expectedArrival && expectedArrival < w.end) {
+                    closed = true;
+                    break;
+                }
+            }
+            if (!closed) {
+                allTracksClosed = false;
+                break;
+            }
+        }
+        if (allTracksClosed)
+            return (longForm ? "Bảo trì ray tại ga " : "Chờ ray mở lại tại ") + nextStation->name;
     }
 
     int bestTrain = -1;
@@ -367,7 +446,8 @@ TrainStatus SimModel::status(int trainIndex, double minute) const {
                 out.stop = i;
                 if (i == 0) out.mode = TrainMode::Origin;
                 else if (i == n - 1) out.mode = TrainMode::Arrived;
-                else out.mode = addedWait(train, i) > 0 ? TrainMode::Holding : TrainMode::Stopped;
+                else out.mode = addedWait(train, i) > 0 && minute >= a.arrival + a.commercialMinutes
+                    ? TrainMode::Holding : TrainMode::Stopped;
                 break;
             }
             if (i + 1 < n && minute > a.departure && minute < train.stops[i + 1].arrival) {
@@ -398,21 +478,32 @@ TrainStatus SimModel::status(int trainIndex, double minute) const {
     }
     case TrainMode::Holding:
         out.delay = stopDelay(train, out.stop);
-        out.brief = stop.track > 1 ? "Tránh ở ray " + ray : "Chờ ở ga";
+        out.brief = stop.serviceLabel() == "Thương mại" ? "Thương mại · chờ" : "Dừng kỹ thuật";
         out.color = stop.track > 1 ? Palette::Violet : Palette::Amber;
         out.line1 = waitReason(trainIndex, out.stop, static_cast<int>(minute), false);
         out.line2 = here + ", ray " + ray + " · rời " + formatMinute(stop.departure);
         break;
     case TrainMode::Stopped:
         out.delay = stopDelay(train, out.stop);
-        out.brief = "Đỗ ga, ray " + ray;
+        out.brief = stop.commercialMinutes > 0 ? "Thương mại" : stop.serviceLabel();
         out.color = Palette::Amber;
-        out.line1 = "Đỗ ở " + here + ", ray " + ray;
+        out.line1 = out.brief + " · " + here + ", ray " + ray;
         out.line2 = "Rời " + formatMinute(stop.departure) + " · còn " +
                     formatDuration(static_cast<int>(round(stop.departure - minute)));
         break;
+    case TrainMode::Origin: {
+        const int wait = addedWait(train, out.stop);
+        if (wait > 0 && minute >= stop.departure - wait && minute < stop.departure) {
+            out.delay = stopDelay(train, out.stop);
+            out.brief = "Chờ xuất phát";
+            out.color = stop.track > 1 ? Palette::Violet : Palette::Amber;
+            out.line1 = waitReason(trainIndex, out.stop, stop.departure - wait, false);
+            out.line2 = "Khởi hành " + formatMinute(stop.departure);
+            break;
+        }
+        [[fallthrough]];
+    }
     case TrainMode::Waiting:
-    case TrainMode::Origin:
         out.brief = "Chưa xuất phát";
         out.dashed = true;
         out.line1 = "Chờ xuất phát ở " + here;
@@ -477,7 +568,7 @@ int SimModel::upcoming(double minute, SimEvent* out, int capacity) const {
             for (int s = 0; s < train.stopCount; ++s) {
                 const int base = 100000 + t * 1000 + s * 2;
                 if (s > 0) consider(train.stops[s].arrival, base);
-                if (s < train.stopCount - 1) consider(train.stops[s].departure, base + 1);
+                if (s < train.stopCount - 1 && train.stops[s].serviceLabel() != "Thông qua") consider(train.stops[s].departure, base + 1);
             }
         }
         if (bestKey < 0) break;
@@ -491,7 +582,7 @@ int SimModel::upcoming(double minute, SimEvent* out, int capacity) const {
             const int value = bestKey - 100000;
             const SimTrain& train = trainRows[value / 1000];
             const SimStop& stop = train.stops[(value % 1000) / 2];
-            event.text = train.code + (value % 2 ? " rời " : " đến ") + nameOf(stop.stationID);
+            event.text = train.code + (stop.serviceLabel() == "Thông qua" ? " qua " : value % 2 ? " rời " : " đến ") + nameOf(stop.stationID);
         }
         afterTime = bestTime;
         skipKey = bestKey;
@@ -548,6 +639,19 @@ void GraphicalSimulationEngine::drawMap(Ui::Canvas& ui, const MapData& map, cons
     ui.frame(x, y, STAGE_W + 2.0f, STAGE_H + 2.0f, 1.0f, Palette::Ink);
     const float left = x + 1.0f;
     const float top = y + 1.0f;
+    sf::FloatRect obstacles[MAX_MAP_OBSTACLES];
+    int obstacleCount = 0;
+    const auto reserveMapArea = [&](float x, float y, float w, float h) {
+        obstacles[obstacleCount++] = {{x - left - 3.0f, y - top - 3.0f}, {w + 6.0f, h + 6.0f}};
+    };
+    const int legendRows = full ? 6 : 3;
+    const float legendW = full ? 164.0f : 132.0f;
+    const float legendH = 12.0f + legendRows * 20.0f;
+    const float legendX = left + 8.0f;
+    const float legendY = top + STAGE_H - 8.0f - legendH;
+    reserveMapArea(legendX, legendY, legendW, legendH);
+    if (zoomed) reserveMapArea(left + 8.0f, top + 8.0f, 78.0f, 155.0f);
+    reserveMapArea(left + STAGE_W - 200.0f, top + STAGE_H - 18.0f, 200.0f, 18.0f);
     ui.setScissor(left, top, STAGE_W, STAGE_H);
     ui.rect(left, top, STAGE_W, STAGE_H, Palette::Sea);
 
@@ -663,6 +767,7 @@ void GraphicalSimulationEngine::drawMap(Ui::Canvas& ui, const MapData& map, cons
             const float ty = stageY(mid.y);
             if (tx < left - 24.0f || tx > left + STAGE_W + 24.0f || ty < top - 24.0f || ty > top + STAGE_H + 24.0f) continue;
             const float w = ui.textWidth("1 ray", FontSemi, 13.0f) + 10.0f;
+            reserveMapArea(tx, ty - 9.0f, w, 18.0f);
             ui.rect(tx, ty - 9.0f, w, 18.0f, Palette::White);
             ui.frame(tx, ty - 9.0f, w, 18.0f, 1.0f, Palette::Ink);
             ui.text(tx + 5.0f, ty, "1 ray", FontSemi, 13.0f, Palette::Ink);
@@ -691,14 +796,9 @@ void GraphicalSimulationEngine::drawMap(Ui::Canvas& ui, const MapData& map, cons
 
     // Vị trí tàu và nhãn của tàu.
     TrainMark marks[SIM_MAX_TRAINS];
-    TrainMark* rightLane[SIM_MAX_TRAINS];
-    TrainMark* leftLane[SIM_MAX_TRAINS];
     int markCount = 0;
-    int rightCount = 0;
-    int leftCount = 0;
     const float callW = full ? 132.0f : 100.0f;
     const float callH = full ? 46.0f : 28.0f;
-    const float callGap = full ? 52.0f : 34.0f;
     for (int t = 0; t < model.trainCount(); ++t) {
         if (model.train(t).stopCount == 0) continue;
         const MapPoint p = map.at(statuses[t].km);
@@ -716,31 +816,15 @@ void GraphicalSimulationEngine::drawMap(Ui::Canvas& ui, const MapData& map, cons
         mark.color = full ? statuses[t].color : (mark.running ? Palette::Blue : Palette::Amber);
         mark.tag = train.code + (train.direction == 1 ? " ↓" : " ↑");
         mark.brief = statuses[t].brief;
-        if (sx < 375.0f) rightLane[rightCount++] = &mark;
-        else leftLane[leftCount++] = &mark;
-    }
-    // Khi phóng to, nhãn tàu nâng lên để không đè tên ga.
-    stackMarks(rightLane, rightCount, callH, callGap, zoomed ? -62.0f : 0.0f);
-    stackMarks(leftLane, leftCount, callH, callGap, zoomed ? -62.0f : 0.0f);
-    for (int i = 0; i < rightCount; ++i) {
-        rightLane[i]->cx = full ? 412.0f : 430.0f;
-        rightLane[i]->lx = rightLane[i]->cx;
-        rightLane[i]->ly = rightLane[i]->cy + callH / 2.0f;
-    }
-    for (int i = 0; i < leftCount; ++i) {
-        leftLane[i]->cx = max(8.0f, leftLane[i]->sx - (full ? 190.0f : 150.0f));
-        leftLane[i]->lx = leftLane[i]->cx + callW;
-        leftLane[i]->ly = leftLane[i]->cy + callH / 2.0f;
-    }
-    for (int i = 0; i < markCount; ++i) {
-        TrainMark& mark = marks[i];
-        const float dx = mark.lx - mark.sx;
-        const float dy = mark.ly - mark.sy;
-        const float length = max(1.0f, sqrt(dx * dx + dy * dy));
-        const float inset = (full && !mark.running) ? (zoomed ? 17.0f : 13.0f) : 0.0f;
-        mark.ax = mark.sx + dx / length * inset;
-        mark.ay = mark.sy + dy / length * inset;
-        ui.line(left + mark.ax, top + mark.ay, left + mark.lx, top + mark.ly, 1.5f, mark.color);
+        if (mark.running) {
+            if (full) {
+                const float wave = fmod(ui.clock(), 1.4f) / 1.4f;
+                sf::Color ping = mark.color;
+                ping.a = static_cast<uint8_t>(150.0f * (1.0f - wave));
+                ui.circle(left + sx, top + sy, 7.0f + 12.0f * wave, ping);
+            }
+            ui.circle(left + sx, top + sy, 7.0f, mark.color, 2.0f, Palette::White);
+        }
     }
 
     // Ga: vòng tròn to theo số ray, số ray ghi bên trong.
@@ -752,7 +836,12 @@ void GraphicalSimulationEngine::drawMap(Ui::Canvas& ui, const MapData& map, cons
         if (sx < -24.0f || sx > STAGE_W + 24.0f || sy < -24.0f || sy > STAGE_H + 24.0f) continue;
 
         const bool closed = model.stationClosed(st.id, m);
-        const bool numbered = zoomed || st.major || closed;
+        bool suspended = false;
+        for (int i = 0; i < model.windowCount(); ++i) {
+            const auto& w = model.window(i);
+            if (w.type == 3 && w.first == st.id && w.start <= m && m < w.end) suspended = true;
+        }
+        const bool numbered = zoomed || st.major || closed || suspended;
         const float t = static_cast<float>(st.tracks);
         const float d = zoomed ? min(32.0f, round(22.0f + t * 0.9f))
                                : (numbered ? min(25.0f, round(18.0f + t * 0.6f)) : 11.0f);
@@ -771,6 +860,8 @@ void GraphicalSimulationEngine::drawMap(Ui::Canvas& ui, const MapData& map, cons
         const float trueY = top + sy;
         const float cx = trueX + offsetX;
         const float cy = trueY + offsetY;
+        const float markerRadius = (d + (closed ? 12.0f : 0.0f)) / 2.0f;
+        reserveMapArea(cx - markerRadius, cy - markerRadius, 2 * markerRadius, 2 * markerRadius);
         if (offsetX != 0.0f || offsetY != 0.0f) ui.line(trueX, trueY, cx, cy, 1.5f, Palette::Ink);
 
         // Ray đang có tàu, dùng để đổi màu viền ga và các vạch ray.
@@ -819,7 +910,7 @@ void GraphicalSimulationEngine::drawMap(Ui::Canvas& ui, const MapData& map, cons
         }
 
         if (numbered) {
-            const string label = zoomed ? st.name + " · km " + to_string(static_cast<int>(st.km)) : st.name;
+            const string label = suspended ? st.name + " · Ngừng đón khách" : zoomed ? st.name + " · km " + to_string(static_cast<int>(st.km)) : st.name;
             const float nameWidth = ui.textWidth(label, FontSemi, 15.0f);
             const string rays = to_string(st.tracks) + " ray";
             const int ticks = min(st.tracks, 16);
@@ -832,8 +923,49 @@ void GraphicalSimulationEngine::drawMap(Ui::Canvas& ui, const MapData& map, cons
             if (side == 'r') lx = cx + reach;
             else if (side == 't') { lx = cx - content * 0.3f; ly = cy - reach - 9.0f; }
             else if (side == 'b') { lx = cx - d / 2.0f; ly = cy + reach + 9.0f; }
+            // Ở sát mép khung hoặc chú giải, ưu tiên dời nhãn ga sang phía còn trống.
+            const float originalX = lx, originalY = ly;
+            float best = numeric_limits<float>::max();
+            const auto consider = [&](float candidateX, float candidateY) {
+                candidateX = clamp(candidateX, left + 4.0f, left + STAGE_W - content - 4.0f);
+                candidateY = clamp(candidateY, top + 10.0f, top + STAGE_H - 10.0f);
+                const sf::FloatRect labelRect({candidateX - left, candidateY - top - 9.5f},
+                                              {content, 19.0f});
+                for (int j = 0; j < obstacleCount; ++j)
+                    if (labelRect.findIntersection(obstacles[j])) return;
+                const float score = abs(candidateX - originalX) + abs(candidateY - originalY);
+                if (score < best) {
+                    best = score;
+                    lx = candidateX;
+                    ly = candidateY;
+                }
+            };
+            if (content < STAGE_W - 8.0f) {
+                consider(lx, ly);
+                if (best > 0.0f) {
+                    for (int shift = 0; shift <= 80; shift += 20) {
+                        consider(cx - reach - content, cy - shift);
+                        consider(cx + reach, cy - shift);
+                        consider(cx - reach - content, cy + shift);
+                        consider(cx + reach, cy + shift);
+                        consider(cx - content / 2.0f, cy - reach - 10.0f - shift);
+                        consider(cx - content / 2.0f, cy + reach + 10.0f + shift);
+                    }
+                }
+                if (best < numeric_limits<float>::max() && best > 5.0f) {
+                    // Đường nối ngắn giúp nhận ra ga của nhãn đã được dời.
+                    const float anchorX = clamp(cx, lx, lx + content);
+                    const float anchorY = clamp(cy, ly - 9.5f, ly + 9.5f);
+                    const float dx = anchorX - cx, dy = anchorY - cy;
+                    const float length = sqrt(dx * dx + dy * dy);
+                    if (length > markerRadius)
+                        ui.line(cx + dx * markerRadius / length, cy + dy * markerRadius / length,
+                                anchorX, anchorY, 1.0f, Palette::Muted);
+                }
+            }
+            reserveMapArea(lx, ly - 9.5f, content, 19.0f);
             ui.rect(lx, ly - 9.5f, content, 19.0f, sf::Color(255, 255, 255, 219));
-            const sf::Color nameColor = closed ? Palette::Red : Palette::Ink;
+            const sf::Color nameColor = closed ? Palette::Red : suspended ? Palette::Amber : Palette::Ink;
             ui.text(lx + 4.0f, ly, label, FontSemi, 15.0f, nameColor);
             if (zoomed) {
                 float tickX = lx + 4.0f + nameWidth + 6.0f;
@@ -849,17 +981,30 @@ void GraphicalSimulationEngine::drawMap(Ui::Canvas& ui, const MapData& map, cons
         }
     }
 
-    // Chấm vị trí và nhãn tàu nằm trên cùng.
+    // Đặt nhãn tàu sau khi đã biết vùng dành cho tên ga, số ray và chú giải.
+    // Ưu tiên tàu đang chạy khi bản đồ có nhiều tàu và ít vùng trống.
+    for (int i = 0; i < markCount; ++i) {
+        const TrainMark& mark = marks[i];
+        if (mark.running)
+            reserveMapArea(left + mark.sx - 9.0f, top + mark.sy - 9.0f, 18.0f, 18.0f);
+    }
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int i = 0; i < markCount; ++i) {
+            TrainMark& mark = marks[i];
+            if (mark.running != (pass == 0)) continue;
+            mark.placed = placeTrainMark(mark, callW, callH, obstacles, obstacleCount);
+            if (mark.placed) reserveMapArea(left + mark.cx, top + mark.cy, callW, callH);
+        }
+    }
+    for (int i = 0; i < markCount; ++i) {
+        if (marks[i].placed) drawMapLeader(ui, left, top, marks[i], obstacles, obstacleCount);
+    }
     for (int i = 0; i < markCount; ++i) {
         TrainMark& mark = marks[i];
-        if (mark.running) {
-            if (full) {
-                const float wave = fmod(ui.clock(), 1.4f) / 1.4f;
-                sf::Color ping = mark.color;
-                ping.a = static_cast<uint8_t>(150.0f * (1.0f - wave));
-                ui.circle(left + mark.sx, top + mark.sy, 7.0f + 12.0f * wave, ping);
-            }
-            ui.circle(left + mark.sx, top + mark.sy, 7.0f, mark.color, 2.0f, Palette::White);
+        if (!mark.placed) {
+            if (ui.hovered(left + mark.sx - 10.0f, top + mark.sy - 10.0f, 20.0f, 20.0f))
+                ui.tooltip(left + mark.sx, top + mark.sy, mark.tag + " · " + mark.brief);
+            continue;
         }
         const float bx = left + mark.cx;
         const float by = top + mark.cy;
@@ -905,11 +1050,6 @@ void GraphicalSimulationEngine::drawMap(Ui::Canvas& ui, const MapData& map, cons
     }
 
     // Chú giải.
-    const int legendRows = full ? 6 : 3;
-    const float legendW = full ? 164.0f : 132.0f;
-    const float legendH = 12.0f + legendRows * 20.0f;
-    const float legendX = left + 8.0f;
-    const float legendY = top + STAGE_H - 8.0f - legendH;
     ui.rect(legendX, legendY, legendW, legendH, Palette::White);
     ui.frame(legendX, legendY, legendW, legendH, 1.0f, Palette::Ink);
     float rowY = legendY + 16.0f;
@@ -963,8 +1103,8 @@ void GraphicalSimulationEngine::drawControls(Ui::Canvas& ui, const SimModel& mod
         playing = !playing;
     }
     const int total = static_cast<int>(floor(currentMinute));
-    const float clockW = ui.text(148.0f, mid, formatMinute(total % 1440), FontCondSemi, 34.0f, Palette::Ink);
-    ui.text(154.0f + clockW, mid + 4.0f, "Ngày D+" + to_string(total / 1440), FontRegular, 15.0f, Palette::Muted);
+    const float clockW = ui.text(148.0f, mid, formatMinute(total).substr(11), FontCondSemi, 34.0f, Palette::Ink);
+    ui.text(154.0f + clockW, mid + 4.0f, formatMinute(total).substr(0, 10), FontRegular, 15.0f, Palette::Muted);
 
     const float sliderX = 292.0f;
     const float sliderW = 678.0f;
@@ -1072,7 +1212,7 @@ void GraphicalSimulationEngine::drawPanel(Ui::Canvas& ui, const SimModel& model)
     const int count = model.upcoming(m, events, 4);
     for (int i = 0; i < count; ++i) {
         ui.text(panelX, y, formatMinute(events[i].minute), FontSemi, 15.0f, Palette::Ink);
-        ui.text(panelX + 96.0f, y, events[i].text, FontRegular, 15.0f, Palette::Ink);
+        ui.text(panelX + 146.0f, y, events[i].text, FontRegular, 15.0f, Palette::Ink);
         y += 24.0f;
     }
 }

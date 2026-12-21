@@ -65,6 +65,8 @@ public:
     bool keyEnter() const { return enterPressed; }
     bool keyEscape() const { return escapePressed; }
     bool keyTab() const { return tabPressed; }
+    bool keyUp() const { return upPressed; }
+    bool keyDown() const { return downPressed; }
     bool keySpace() const { return spacePressed && focusId == 0 && inputEnabled; }
     bool keyLeft() const { return leftPressed && focusId == 0 && inputEnabled; }
     bool keyRight() const { return rightPressed && focusId == 0 && inputEnabled; }
@@ -134,6 +136,8 @@ private:
     bool enterPressed;
     bool escapePressed;
     bool tabPressed;
+    bool upPressed = false;
+    bool downPressed = false;
     bool spacePressed;
     bool leftPressed;
     bool rightPressed;

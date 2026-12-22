@@ -127,9 +127,9 @@ và kết quả sau điều phối tại [data/schedules/evaluation/README.md](d
 
 ### Chạy nối đuôi trên đường đơn
 
-- Hai tàu cùng chiều phải cách nhau ít nhất `TrainList::HEADWAY` (10 phút) ở cả
-  đầu và cuối khu gian. Tàu sau chờ thêm `max(0, vào_trước + 10 − vào_sau,
-  ra_trước + 10 − ra_sau)`. Thời gian chạy mỗi chặng vẫn giữ nguyên.
+- Hai tàu cùng chiều phải cách nhau ít nhất `TrainList::FOLLOWING_HEADWAY` (20 phút) ở cả
+  đầu và cuối khu gian. Tàu sau chờ thêm `max(0, vào_trước + 20 − vào_sau,
+  ra_trước + 20 − ra_sau)`. Thời gian chạy mỗi chặng vẫn giữ nguyên.
   Với vận tốc đều trên mỗi chặng, chênh lệch thời điểm qua cùng một vị trí
   biến thiên tuyến tính giữa hai đầu. Đây là giả định của mô phỏng.
 - Thứ tự ra trùng với thứ tự vào nên tàu cuối có giờ ra muộn nhất.
@@ -154,11 +154,35 @@ if (!(Test-Path data/schedules/following-run)) {
     New-Item -ItemType Directory data/schedules/following-run
     Copy-Item data/schedules/evaluation/*.txt -Destination data/schedules/following-run
 }
-.\bin\TrainSchedulingFollowing.exe --schedule data/schedules/following-run
+.\bin\TrainSchedulingFollowing20.exe --schedule data/schedules/following-run
 ```
 
 Các tệp trong `following-run` được cập nhật khi thao tác, nên có thể lấy lại
 bộ mẫu từ thư mục `evaluation` sau khi thoát ứng dụng.
+
+## Demo xuyên tuyến với bốn tàu
+
+Bộ [full-route](data/schedules/full-route/README.md) có bốn tàu qua đủ 18 ga và chín lịch bảo trì; dùng khi muốn trình bày trực quan các loại điều phối trong một hành trình xuyên tuyến. Bộ evaluation tám tàu vẫn dùng để đối chiếu thuật toán.
+
+```powershell
+if (!(Test-Path data/schedules/full-route-run)) {
+    New-Item -ItemType Directory data/schedules/full-route-run
+    Copy-Item data/schedules/full-route/*.txt -Destination data/schedules/full-route-run
+}
+.\bin\TrainSchedulingFollowing20.exe --schedule data/schedules/full-route-run
+```
+
+## Ba bộ kiểm thử ít tàu
+
+Xem [data/schedules/short/README.md](data/schedules/short/README.md) để chạy ba bộ lịch xuyên tuyến với 3–4 tàu. Trong Nhà ga, nút **Nạp lại từ file** mở danh sách các bộ lịch. Chọn để nạp lại và điều phối, chương trình lưu thay đổi vào bản làm việc riêng của từng bộ.
+
+```powershell
+if (!(Test-Path data/schedules/short-run/01-current)) {
+    New-Item -ItemType Directory -Force data/schedules/short-run/01-current
+    Copy-Item data/schedules/short/01-current/*.txt -Destination data/schedules/short-run/01-current
+}
+.\bin\TrainSchedulingFollowing20.exe --schedule data/schedules/short-run/01-current
+```
 
 ## Biên dịch
 
@@ -167,7 +191,7 @@ Cần SFML 3.1 và C++17. Cấu trúc thư mục chính gồm `src/` (mã nguồ
 Với MinGW, có thể biên dịch trực tiếp:
 
 ```text
-g++ -std=c++17 src/main.cpp src/FileManager.cpp src/GraphicalSimulationEngine.cpp src/GuiMenu.cpp src/MapData.cpp src/StationList.cpp src/TrainList.cpp src/UiKit.cpp -Iinclude -IC:/SFML-3.1.0/include -LC:/SFML-3.1.0/lib -lsfml-graphics -lsfml-window -lsfml-system -o bin/TrainSchedulingFollowing.exe
+g++ -std=c++17 src/main.cpp src/FileManager.cpp src/GraphicalSimulationEngine.cpp src/GuiMenu.cpp src/MapData.cpp src/StationList.cpp src/TrainList.cpp src/UiKit.cpp -Iinclude -IC:/SFML-3.1.0/include -LC:/SFML-3.1.0/lib -lsfml-graphics -lsfml-window -lsfml-system -o bin/TrainSchedulingFollowing20.exe
 ```
 
 Hoặc dùng CMake 3.21+:
@@ -178,7 +202,7 @@ cmake --build build
 ```
 
 Chạy từ thư mục gốc của dự án để các đường dẫn dữ liệu và font được phân giải đúng.
-Với lệnh MinGW, chạy `.\bin\TrainSchedulingFollowing.exe`; với CMake chạy
+Với lệnh MinGW, chạy `.\bin\TrainSchedulingFollowing20.exe`; với CMake chạy
 `.\build\bin\TrainScheduling.exe`. CMake tự sao chép SFML DLL cạnh file chạy.
 Có thể đặt `SFML_DIR` trỏ tới thư mục cấu hình SFML của máy. Với MSVC cần bật `/utf-8`.
 

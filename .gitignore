@@ -4,3 +4,6 @@ cmake-build-*/
 *.o
 *.obj
 /data/schedules/following-run/
+/data/schedules/full-route-run/
+/data/schedules/short-run/
+/data/schedules/demo-run/

@@ -14,6 +14,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <optional>
+#include <filesystem>
+#include <fstream>
 #include <stdexcept>
 
 using namespace std;
@@ -115,21 +117,116 @@ void RailwayApp::scanConflicts() {
     else setNotice("Đã xử lý " + to_string(trains.getLogCount()) + " sự kiện, xem Nhật ký điều phối.");
 }
 
-void RailwayApp::reloadData() {
-    if (!FileManager::normalizeTrainCodes(scheduleDirectory)) {
-        setNotice("Không thể đồng bộ mã tàu từ tệp dữ liệu.", true);
-        return;
+namespace {
+struct DatasetChoice {
+    const char* label;
+    const char* source;
+    const char* working;
+};
+const DatasetChoice datasets[] = {
+    {"01 · Bốn tàu hiện tại", "data/schedules/short/01-current", "data/schedules/short-run/01-current"},
+    {"02 · Ba tàu, giãn cách và ưu tiên", "data/schedules/short/02-headway", "data/schedules/short-run/02-headway"},
+    {"03 · Bốn tàu, bảo trì và sự cố", "data/schedules/short/03-maintenance", "data/schedules/short-run/03-maintenance"},
+    {"Xuyên tuyến · Bốn tàu", "data/schedules/full-route", "data/schedules/full-route-run"},
+    {"Đánh giá · Tám tàu", "data/schedules/evaluation", "data/schedules/demo-run/evaluation"},
+    {"Kiểm thử · Bảy tàu", "data/schedules/test", "data/schedules/demo-run/test"},
+    {"Lịch vận hành cũ · Bốn tàu", "data/schedules/previous", "data/schedules/demo-run/previous"}
+};
+constexpr const char* datasetFiles[] = {"stations.txt", "trains.txt", "timetable_base.txt"};
+
+void prepareDataset(const DatasetChoice& choice) {
+    namespace fs = std::filesystem;
+    for (const char* file : datasetFiles) {
+        if (!fs::is_regular_file(fs::path(choice.source) / file))
+            throw runtime_error("Missing source dataset file");
     }
+    fs::create_directories(choice.working);
+    for (const char* file : datasetFiles) {
+        const fs::path target = fs::path(choice.working) / file;
+        if (!fs::exists(target)) fs::copy_file(fs::path(choice.source) / file, target);
+    }
+}
+}
+
+bool RailwayApp::reloadData(const string& directory) {
+    // Kiểm tra cả ba tệp trước khi thay dữ liệu đang hiển thị.
+    const int oldEpoch = Calendar::epochDay;
+    try {
+        for (const char* file : datasetFiles) {
+            ifstream input(directory + "/" + file);
+            if (!input) throw runtime_error("Cannot read dataset");
+        }
+        if (!FileManager::normalizeTrainCodes(directory))
+            throw runtime_error("Cannot normalize train codes");
+        StationList checkedStations;
+        TrainList checkedTrains, checkedBaseline;
+        Calendar::epochDay = Calendar::defaultEpoch;
+        FileManager::loadStations(directory + "/stations.txt", checkedStations);
+        FileManager::loadTrains(directory + "/timetable_base.txt", checkedBaseline);
+        FileManager::loadTrains(directory + "/trains.txt", checkedTrains);
+        if (!checkedStations.getHead()) throw runtime_error("Empty station list");
+        checkedTrains.resolveConflictAndScheduleSiding(&checkedStations);
+    } catch (const exception&) {
+        Calendar::epochDay = oldEpoch;
+        formError = "Không thể nạp bộ dữ liệu. Kiểm tra các tệp trong thư mục.";
+        return false;
+    }
+    Calendar::epochDay = oldEpoch;
+    if (directory != scheduleDirectory && !saveAll()) {
+        formError = "Không lưu được bộ dữ liệu đang dùng.";
+        return false;
+    }
+
     stations.clear();
     trains.clear();
     baseline.clear();
+    scheduleDirectory = directory;
     Calendar::epochDay = Calendar::defaultEpoch;
-    FileManager::loadStations(scheduleDirectory + "/stations.txt", stations);
-    FileManager::loadTrains(scheduleDirectory + "/timetable_base.txt", baseline);
-    FileManager::loadTrains(scheduleDirectory + "/trains.txt", trains);
+    FileManager::loadStations(directory + "/stations.txt", stations);
+    FileManager::loadTrains(directory + "/timetable_base.txt", baseline);
+    FileManager::loadTrains(directory + "/trains.txt", trains);
     trains.resolveConflictAndScheduleSiding(&stations);
-    setNotice("Đã nạp lại dữ liệu ga, tàu và lịch bảo trì.");
+    stationSearch.clear();
+    trainSearch.clear();
+    stopSearch.clear();
+    selectedTrain = trains.getHead() ? trains.getHead()->data->getTrainCode() : "";
+    stationScroll = trainScroll = windowScroll = 0;
     refresh();
+    simulation = GraphicalSimulationEngine();
+    simulation.resetClock(model);
+    setNotice("Đã nạp bộ dữ liệu và điều phối lại lịch.");
+    return true;
+}
+
+void RailwayApp::drawDatasetPicker() {
+    const float x = 420.0f, y = 105.0f, w = 520.0f, h = 558.0f;
+    ui.rect(0, 0, DESIGN_W, DESIGN_H, sf::Color(20, 23, 26, 140));
+    ui.rect(x, y, w, h, Palette::White);
+    ui.text(x + 24, y + 30, "Chọn bộ dữ liệu", FontCondBold, 30, Palette::Ink);
+    ui.textFit(x + 24, y + 59, "Đang dùng: " + scheduleDirectory, FontRegular, 14, Palette::Muted, w - 48);
+    ui.rect(x + 24, y + 76, w - 48, 2, Palette::Ink);
+    if (ui.button(9800, x + 24, y + 91, w - 48, 42, "Nạp lại bộ đang dùng", ButtonStyle::OutlineInk)) {
+        if (reloadData(scheduleDirectory)) closeForm();
+        return;
+    }
+    int index = 0;
+    for (const auto& choice : datasets) {
+        const float rowY = y + 140 + index * 46;
+        if (ui.button(9801 + index, x + 24, rowY, w - 48, 40,
+                      choice.label, ButtonStyle::Outline, scheduleDirectory == choice.working)) {
+            try {
+                prepareDataset(choice);
+                if (reloadData(choice.working)) closeForm();
+            } catch (const exception&) {
+                formError = "Không thể chuẩn bị tệp của bộ dữ liệu này.";
+            }
+            return;
+        }
+        ++index;
+    }
+    if (!formError.empty()) ui.textFit(x + 24, y + 478, formError, FontRegular, 14, Palette::Red, w - 48);
+    if (ui.button(9810, x + w - 136, y + 502, 112, 40, "Hủy", ButtonStyle::OutlineInk) || ui.keyEscape())
+        closeForm();
 }
 
 // Đóng hoặc mở tài nguyên trong bộ nhớ, sau đó lưu trực tiếp vào trains.txt.
@@ -288,7 +385,7 @@ void RailwayApp::drawStations() {
     right -= 124.0f;
     if (ui.button(205, right, rowY, 124.0f, 44.0f, "Mở mô phỏng", ButtonStyle::Accent)) screen = AppScreen::Map;
     right -= 124.0f;
-    if (ui.button(204, right, rowY, 112.0f, 44.0f, "Nạp lại từ file", ButtonStyle::Outline)) reloadData();
+    if (ui.button(204, right, rowY, 112.0f, 44.0f, "Nạp lại từ file", ButtonStyle::Outline)) openForm(FormKind::Dataset);
     right -= 130.0f;
     if (ui.button(202, right, rowY, 118.0f, 44.0f, "Quét xung đột", ButtonStyle::Outline)) scanConflicts();
 
@@ -770,7 +867,7 @@ void RailwayApp::drawChart() {
     }
 
     ui.text(32.0f, 742.0f,
-            "Cùng chiều cách nhau ít nhất " + to_string(TrainList::HEADWAY) + " phút khi vào và ra khu gian. Ngược chiều chờ khu gian trống. Mô hình có " +
+            "Cùng chiều cách nhau ít nhất " + to_string(TrainList::FOLLOWING_HEADWAY) + " phút khi vào và ra khu gian. Ngược chiều chờ khu gian trống. Mô hình có " +
             to_string(model.stationCount()) + " ga và " + to_string(model.windowCount()) + " lịch bảo trì đang khai báo.",
             FontRegular, 13.0f, Palette::Muted);
 }
@@ -1283,6 +1380,7 @@ void RailwayApp::submitForm() {
     case FormKind::Confirm:
         runConfirm();
         return;
+    case FormKind::Dataset:
     case FormKind::None:
         return;
     }
@@ -1290,6 +1388,7 @@ void RailwayApp::submitForm() {
 }
 
 void RailwayApp::drawForm() {
+    if (formKind == FormKind::Dataset) { drawDatasetPicker(); return; }
     struct FieldDef {
         const char* label;
         string hint;
@@ -1410,6 +1509,7 @@ void RailwayApp::drawForm() {
         submit = "Đồng ý";
         height = 230.0f;
         break;
+    case FormKind::Dataset:
     case FormKind::None:
         return;
     }
@@ -1685,7 +1785,7 @@ bool RailwayApp::frame(sf::RenderTarget& target, float dt) {
     return running;
 }
 
-void GuiMenu::runGUIMenu(StationList& stationList, TrainList& trainList, const string& scheduleDirectory) {
+string GuiMenu::runGUIMenu(StationList& stationList, TrainList& trainList, const string& scheduleDirectory) {
     sf::ContextSettings settings;
     settings.stencilBits = 8;
     settings.antiAliasingLevel = 8;
@@ -1721,5 +1821,7 @@ void GuiMenu::runGUIMenu(StationList& stationList, TrainList& trainList, const s
         }
     }
     window.close();
+    const string activeDirectory = app->activeScheduleDirectory();
     delete app;
+    return activeDirectory;
 }

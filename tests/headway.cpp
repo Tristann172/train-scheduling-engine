@@ -32,6 +32,7 @@ int verify(TrainList& trains, StationList& stations) {
         }
     }
     constexpr int h = TrainList::HEADWAY;
+    constexpr int following = TrainList::FOLLOWING_HEADWAY;
     for (size_t i = 0; i < intervals.size(); ++i) {
         const auto& a = intervals[i];
         for (size_t j = i + 1; j < intervals.size(); ++j) {
@@ -40,8 +41,8 @@ int verify(TrainList& trains, StationList& stations) {
             if (a.track || a.from != b.from) {
                 CHECK(a.end + h <= b.start || b.end + h <= a.start);
             } else {
-                CHECK((a.start + h <= b.start && a.end + h <= b.end) ||
-                      (b.start + h <= a.start && b.end + h <= a.end));
+                CHECK((a.start + following <= b.start && a.end + following <= b.end) ||
+                      (b.start + following <= a.start && b.end + following <= a.end));
                 if (a.start < b.end && b.start < a.end) ++concurrent;
             }
         }
@@ -84,10 +85,17 @@ int main() {
         Scenario s;
         s.add("TN1",0,60);
         auto* faster = s.add("SE3",20,50,2);
-        CHECK(s.run() == 1 && depart(faster) == 40 && arrive(faster) == 70);
+        CHECK(s.run() == 1 && depart(faster) == 50 && arrive(faster) == 80);
         CHECK(s.trains.applyDelayAndReschedule("TN1",1,5,&s.stations));
-        CHECK(depart(faster) == 45);
+        CHECK(depart(faster) == 55);
         verify(s.trains,s.stations);
+    }
+    {
+        Scenario s;
+        s.add("SE1", 0, 1);
+        auto* follower = s.add("TN3", 11, 12, 2);
+        CHECK(s.run() == 0);
+        CHECK(depart(follower) == 20 && arrive(follower) == 21);
     }
     {
         Scenario s;
@@ -96,8 +104,8 @@ int main() {
         auto* third = s.add("TN5",20,80,3);
         auto* reverse = s.add("HH2",30,90,4);
         CHECK(s.run() == 3);
-        CHECK(depart(high) == 0 && depart(low) == 10 && depart(third) == 20);
-        CHECK(depart(reverse) == 90);
+        CHECK(depart(high) == 0 && depart(low) == 40 && depart(third) == 20);
+        CHECK(depart(reverse) == 110);
     }
     {
         Scenario s;
@@ -112,7 +120,7 @@ int main() {
         Scenario s(1);
         s.add("SE1",0,60);
         auto* t = s.add("TN3",10,70);
-        CHECK(s.run() == 1 && depart(t) == 10);
+        CHECK(s.run() == 1 && depart(t) == 20);
         s.trains.addMaintenance("STATION",2,0,70,100);
         CHECK(s.run() == 1 && arrive(t) == 100);
     }
@@ -142,6 +150,52 @@ int main() {
         CHECK(depart(s.trains.findTrainByCode("TN1")) >= 100);
         CHECK(depart(s.trains.findTrainByCode("TN3")) >= 100);
     }
+    {
+        Scenario s;
+        s.stations.clear();
+        const string root = "data/schedules/full-route/";
+        FileManager::loadStations(root + "stations.txt", s.stations);
+        FileManager::loadTrains(root + "trains.txt", s.trains);
+        CHECK(s.trains.getSize() == 4 && s.stations.getSize() == 18);
+        CHECK(s.run() > 0);
+        auto stop = [&](const string& code, int id) {
+            auto* train = s.trains.findTrainByCode(code);
+            CHECK(train && train->schedule.getSize() == 18);
+            for (auto* n = train->getHeadSchedule(); n; n = n->next)
+                if (n->data->stationID == id) return n->data;
+            throw runtime_error("Missing demo stop");
+        };
+        CHECK(stop("SE1",108)->trackUsed == 2);
+        CHECK(stop("SE1",102)->suspended && stop("SE1",102)->commercialMinutes == 5);
+        CHECK(stop("SE1",103)->suspended && stop("SE1",103)->commercialMinutes == 0);
+        CHECK(!stop("SE1",114)->suspended && stop("SE1",114)->commercialMinutes == 5);
+        CHECK(stop("SE1",111)->pass && stop("SE1",111)->arrivalMinute == stop("SE1",111)->departureMinute);
+        CHECK(stop("TN3",103)->pass && stop("TN3",103)->departureMinute > stop("TN3",103)->arrivalMinute);
+        CHECK(stop("SE1",109)->waitNotes.find("Phong tỏa") != string::npos);
+        CHECK(stop("TN4",118)->waitNotes.find("Giãn cách") != string::npos);
+        CHECK(stop("SE2",112)->waitNotes.find("Nhường") != string::npos);
+        CHECK(stop("SE2",112)->waitNotes.find("Bảo trì ray") != string::npos);
+        CHECK(stop("TN3",110)->waitNotes.find("Nhường") != string::npos);
+        CHECK(s.trains.removeMaintenance("SERVICE",102,0,585,605));
+        s.run();
+        CHECK(stop("SE1",102)->commercialMinutes == 10);
+        CHECK(s.trains.applyDelayAndReschedule("SE1",101,20,&s.stations));
+        verify(s.trains,s.stations);
+        cout << "full-route: four trains, restrictions, reopening and delay passed" << endl;
+    }
+    for (const string folder : {"01-current", "02-headway", "03-maintenance"}) {
+        Scenario s;
+        s.stations.clear();
+        const string root = "data/schedules/short/" + folder + "/";
+        FileManager::loadStations(root + "stations.txt", s.stations);
+        FileManager::loadTrains(root + "trains.txt", s.trains);
+        CHECK(s.stations.getSize() == 18);
+        CHECK(s.trains.getSize() == (folder == "02-headway" ? 3 : 4));
+        for (auto* row = s.trains.getHead(); row; row = row->next)
+            CHECK(row->data->schedule.getSize() == 18);
+        CHECK(s.run() > 0);
+        cout << "short/" << folder << " passed" << endl;
+    }
     for (string folder : {"evaluation", "test", "previous"}) {
         Scenario s;
         s.stations.clear();
@@ -155,7 +209,7 @@ int main() {
         }
         cout << folder << " concurrent pairs=" << shared << " late minutes=" << late << endl;
         if (folder != "evaluation") continue;
-        CHECK(shared == 4 && late == 410);
+        CHECK(shared == 4 && late == 420);
         CHECK(arrive(s.trains.findTrainByCode("SE21")) == 760);
         CHECK(arrive(s.trains.findTrainByCode("SE25")) == 1240);
         CHECK(arrive(s.trains.findTrainByCode("HH22")) == 1585);
@@ -164,11 +218,11 @@ int main() {
         CHECK(arrive(s.trains.findTrainByCode("SE27")) == 960);
         CHECK(arrive(s.trains.findTrainByCode("TN25")) == 750);
         auto* tn = s.trains.findTrainByCode("TN21");
-        CHECK(depart(tn) == 500 && arrive(tn) == 770);
+        CHECK(depart(tn) == 500 && arrive(tn) == 780);
         for (auto* n = tn->getHeadSchedule(); n; n = n->next)
             cout << n->data->stationID << " " << n->data->arrivalMinute << "-" << n->data->departureMinute
                  << " " << n->data->waitNotes << endl;
-        CHECK(s.run() == shared && arrive(tn) == 770);
+        CHECK(s.run() == shared && arrive(tn) == 780);
     }
     mt19937 rng(21);
     int fallback = 0;

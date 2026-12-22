@@ -616,7 +616,7 @@ void TrainList::resolveConflictAndScheduleSiding(StationList* stationList) {
                 for (auto* n = first; n; n = n->next) n->data->resetSchedule();
                 train->applyDelayPropagation(first->data->stationID,
                     max(0, freeAt - first->data->arrivalMinute));
-                freeAt = train->getTailSchedule()->data->departureMinute + HEADWAY;
+                freeAt = train->getTailSchedule()->data->departureMinute + max(HEADWAY, FOLLOWING_HEADWAY);
                 train->bumpScheduleRevision();
             }
             logStart = logCount = 0;
@@ -724,17 +724,21 @@ void TrainList::resolveConflictAndScheduleSiding(StationList* stationList) {
 
         const ResourceKey resKey = getEventKey(current);
         const auto* occupied = activeResources.find(resKey);
-        if (!occupied || occupied->endTime <= current.time) {
+        if (!occupied) {
             activeResources.insert(resKey, current);
             continue;
         }
 
         const ScheduleEvent other = *occupied;
         const bool following = current.type == 1 && current.stationID == other.stationID;
-        // Cùng chiều: thứ tự vào và ra đều tăng ít nhất HEADWAY, nên chỉ
+        if (!following && other.endTime <= current.time) {
+            activeResources.insert(resKey, current);
+            continue;
+        }
+        // Cùng chiều: thứ tự vào và ra đều tăng ít nhất FOLLOWING_HEADWAY, nên chỉ
         // cần so với tàu cuối. endTime đã cộng cùng một khoảng đệm hai bên.
-        const int gapWait = max(other.time + HEADWAY - current.time,
-                                other.endTime + HEADWAY - current.endTime);
+        const int gapWait = max(other.time + FOLLOWING_HEADWAY - current.time,
+                                other.endTime + FOLLOWING_HEADWAY - current.endTime);
         if (following && gapWait <= 0) {
             activeResources.insert(resKey, current);
             continue;

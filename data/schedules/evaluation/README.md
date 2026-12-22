@@ -1,5 +1,7 @@
 # Bộ lịch đánh giá PBL2
 
+> Các giờ và số liệu bên dưới ghi lại kết quả của phiên bản giãn cách nối đuôi 10 phút. Bản hiện tại dùng 20 phút nên thời gian điều phối có thể thay đổi.
+
 Dữ liệu giả lập ngày 22–23/12/2026, 18 ga, 8 tàu và 11 khoảng hạn chế.
 Thư mục `evaluation` lưu bộ lịch gốc. Bản `following-run` để thao tác trong ứng dụng.
 

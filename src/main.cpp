@@ -42,7 +42,7 @@ int main(int argc, char* argv[]) {
     cout << "--> Nap va khu xung dot thanh cong! Dang mo SFML Dashboard...\n";
 
     // 3. Chạy giao diện đồ họa GUI
-    GuiMenu::runGUIMenu(stationList, trainList, scheduleDirectory);
+    scheduleDirectory = GuiMenu::runGUIMenu(stationList, trainList, scheduleDirectory);
 
     // 4. Lưu lại dữ liệu an toàn trước khi thoát
     FileManager::saveStations(scheduleDirectory + "/stations.txt", stationList);

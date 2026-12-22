@@ -149,36 +149,6 @@ struct TrainMark {
 
 constexpr int MAX_MAP_OBSTACLES = 3 * SIM_MAX_STATIONS + 2 * SIM_MAX_TRAINS + 8;
 
-// Ưu tiên vùng trống gần vị trí tàu và không chồng lên nhãn ga.
-bool placeTrainMark(TrainMark& mark, float w, float h,
-                    const sf::FloatRect* obstacles, int count) {
-    const float right = STAGE_W - w - 6.0f;
-    const float bottom = STAGE_H - h - 6.0f;
-    const float preferredX = mark.sx < STAGE_W / 2.0f ? right : 6.0f;
-    const float preferredY = clamp(mark.sy - h / 2.0f, 6.0f, bottom);
-    float best = numeric_limits<float>::max();
-    const auto consider = [&](float x, float y) {
-        const float score = abs(y - preferredY) + 0.5f * abs(x - preferredX) +
-                            0.25f * abs(x + w / 2.0f - mark.sx);
-        if (score >= best) return;
-        const sf::FloatRect card({x, y}, {w, h});
-        for (int i = 0; i < count; ++i)
-            if (card.findIntersection(obstacles[i])) return;
-        best = score;
-        mark.cx = x;
-        mark.cy = y;
-    };
-    consider(preferredX, preferredY);
-    for (float y = 6.0f; y <= bottom; y += 10.0f) {
-        for (float x = 6.0f; x <= right; x += 10.0f) consider(x, y);
-        consider(right, y);
-    }
-    if (best == numeric_limits<float>::max()) return false;
-    mark.lx = clamp(mark.sx, mark.cx, mark.cx + w);
-    mark.ly = clamp(mark.sy, mark.cy, mark.cy + h);
-    return true;
-}
-
 // Cắt đường dẫn tại vùng nhãn ga và các hộp thông tin để chữ luôn rõ.
 void drawMapLeader(Canvas& ui, float left, float top, const TrainMark& mark,
                    const sf::FloatRect* obstacles, int count) {
@@ -754,14 +724,17 @@ void GraphicalSimulationEngine::drawMap(Ui::Canvas& ui, const MapData& map, cons
     int markCount = 0;
     const float callW = full ? 132.0f : 100.0f;
     const float callH = full ? 46.0f : 28.0f;
+    int directionSlots[2] = {0, 0};
     for (int t = 0; t < model.trainCount(); ++t) {
-        if (model.train(t).stopCount == 0) continue;
+        const SimTrain& train = model.train(t);
+        if (train.stopCount == 0) continue;
+        // Gán vị trí theo thứ tự danh sách tàu, kể cả tàu ngoài vùng nhìn.
+        const int slot = directionSlots[train.direction == 1 ? 1 : 0]++;
         const MapPoint p = map.at(statuses[t].km);
         const float sx = (p.x - ox) * s;
         const float sy = (p.y - oy) * s;
         if (sx < -24.0f || sx > STAGE_W + 24.0f || sy < -24.0f || sy > STAGE_H + 24.0f) continue;
         TrainMark& mark = marks[markCount++];
-        const SimTrain& train = model.train(t);
         mark.sx = sx;
         mark.sy = sy;
         mark.running = statuses[t].mode == TrainMode::Running;
@@ -771,6 +744,18 @@ void GraphicalSimulationEngine::drawMap(Ui::Canvas& ui, const MapData& map, cons
         mark.color = full ? statuses[t].color : (mark.running ? Palette::Blue : Palette::Amber);
         mark.tag = train.code + (train.direction == 1 ? " ↓" : " ↑");
         mark.brief = statuses[t].brief;
+        // Chừa chỗ cho bản đồ thu nhỏ phía trên và chú giải phía dưới.
+        const float columnTop = 168.0f;
+        const float columnBottom = mark.flip
+            ? STAGE_H - 24.0f : legendY - top - 6.0f;
+        mark.cx = mark.flip ? STAGE_W - callW - 6.0f : 6.0f;
+        mark.cy = columnTop + slot * (callH + 6.0f);
+        mark.placed = mark.cy + callH <= columnBottom;
+        if (mark.placed) {
+            mark.lx = mark.flip ? mark.cx : mark.cx + callW;
+            mark.ly = mark.cy + callH / 2.0f;
+            reserveMapArea(left + mark.cx, top + mark.cy, callW, callH);
+        }
         if (mark.running) {
             if (full) {
                 const float wave = fmod(ui.clock(), 1.4f) / 1.4f;
@@ -936,21 +921,7 @@ void GraphicalSimulationEngine::drawMap(Ui::Canvas& ui, const MapData& map, cons
         }
     }
 
-    // Đặt nhãn tàu sau khi đã biết vùng dành cho tên ga, số ray và chú giải.
-    // Ưu tiên tàu đang chạy khi bản đồ có nhiều tàu và ít vùng trống.
-    for (int i = 0; i < markCount; ++i) {
-        const TrainMark& mark = marks[i];
-        if (mark.running)
-            reserveMapArea(left + mark.sx - 9.0f, top + mark.sy - 9.0f, 18.0f, 18.0f);
-    }
-    for (int pass = 0; pass < 2; ++pass) {
-        for (int i = 0; i < markCount; ++i) {
-            TrainMark& mark = marks[i];
-            if (mark.running != (pass == 0)) continue;
-            mark.placed = placeTrainMark(mark, callW, callH, obstacles, obstacleCount);
-            if (mark.placed) reserveMapArea(left + mark.cx, top + mark.cy, callW, callH);
-        }
-    }
+    // Các ô đã được giữ chỗ trước khi đặt tên ga. Chỉ cập nhật đường nối.
     for (int i = 0; i < markCount; ++i) {
         if (marks[i].placed) drawMapLeader(ui, left, top, marks[i], obstacles, obstacleCount);
     }

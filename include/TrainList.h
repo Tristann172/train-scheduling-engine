@@ -34,7 +34,8 @@ private:
     int findAvailableTrack(int stationID, int arr, int dep, int maxTracks, TrainNode* excludeTrain, int firstTrack = 1) const;
 
 public:
-    static constexpr int HEADWAY = 10; // phút mô phỏng
+    static constexpr int HEADWAY = 10; // đệm ray ga và tàu ngược chiều
+    static constexpr int FOLLOWING_HEADWAY = 20; // giãn cách vào/ra cùng chiều
     TrainList();
     ~TrainList();
     void clear();

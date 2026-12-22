@@ -14,7 +14,7 @@ enum class AppScreen { Stations, Trains, Maintenance, Map, Chart };
 
 enum class FormKind {
     None, AddStation, EditStation, AddTrain, EditTrain, AddCarriage, EditCarriage,
-    AddStop, EditStop, CloseResource, ReportDelay, Epoch, Confirm
+    AddStop, EditStop, CloseResource, ReportDelay, Epoch, Confirm, Dataset
 };
 
 enum class ConfirmAction {
@@ -30,6 +30,7 @@ public:
     void handleEvent(const sf::Event& event) { ui.feed(event); }
     void setMouse(sf::Vector2i pixel) { ui.setMouse(pixel); }
     bool wantsHand() const { return ui.wantsHand(); }
+    const std::string& activeScheduleDirectory() const { return scheduleDirectory; }
 
     // Vẽ và xử lý một khung hình; trả về false khi người dùng thoát.
     bool frame(sf::RenderTarget& target, float dt);
@@ -93,7 +94,8 @@ private:
     bool saveAll();
 
     void scanConflicts();
-    void reloadData();
+    bool reloadData(const std::string& directory);
+    void drawDatasetPicker();
     bool changeMaintenance(bool opening, const std::string& resource, int first, int second,
                            int start, int end, std::string& error);
 
@@ -119,6 +121,6 @@ private:
 
 class GuiMenu {
 public:
-    static void runGUIMenu(StationList& stationList, TrainList& trainList,
+    static std::string runGUIMenu(StationList& stationList, TrainList& trainList,
                            const std::string& scheduleDirectory = "data");
 };

@@ -138,7 +138,7 @@ namespace {
 }
 
 TrainList::TrainList()
-    : trains(), trainsByCode(), structureRevision(0), logStart(0), logCount(0),
+    : trains(), trainsByCode(), logStart(0), logCount(0),
       maintenanceWindows(), maintenanceCount(0) {}
 
 TrainList::~TrainList() {
@@ -154,7 +154,6 @@ void TrainList::clear() {
     trains.clear();
     trainsByCode.clear();
     maintenanceCount = 0;
-    ++structureRevision;
 }
 
 LinkedList<TrainNode*>::Node* TrainList::getHead() const {
@@ -168,7 +167,6 @@ bool TrainList::addTrain(const string& code, int direction, int priority) {
     TrainNode* newNode = Train::createTrain(code, direction, priority);
     trains.pushBack(newNode);
     trainsByCode.insert(code, newNode);
-    ++structureRevision;
     return true;
 }
 
@@ -211,7 +209,6 @@ bool TrainList::updateTrain(const string& code, int direction, int priority,
 
         TrainNode* replacement = Train::createTrain(code, direction, resolvedPriority);
         replacement->replaceOperationalDataFrom(*train);
-        replacement->bumpScheduleRevision();
         trainNode->data = replacement;
         trainsByCode.insert(code, replacement);
         delete train;
@@ -219,9 +216,7 @@ bool TrainList::updateTrain(const string& code, int direction, int priority,
     } else {
         train->setDirection(direction);
         train->setPriority(resolvedPriority);
-        train->bumpScheduleRevision();
     }
-    ++structureRevision;
     return true;
 }
 
@@ -233,7 +228,6 @@ bool TrainList::removeTrain(const string& code) {
     if (!node || !trains.removeNode(node)) return false;
     trainsByCode.remove(code);
     delete train;
-    ++structureRevision;
     return true;
 }
 
@@ -241,7 +235,6 @@ bool TrainList::addCarriageToTrain(const string& code, int carriageNo,
                                    const string& type) {
     TrainNode* train = findTrainByCode(code);
     if (!train || !train->addCarriage(carriageNo, type)) return false;
-    ++structureRevision;
     return true;
 }
 
@@ -251,7 +244,6 @@ bool TrainList::updateCarriage(const string& code, int carriageNo,
     CarriageNode* carriage = train ? train->findCarriage(carriageNo) : nullptr;
     if (!carriage || type.empty()) return false;
     carriage->setType(type);
-    ++structureRevision;
     return true;
 }
 
@@ -263,7 +255,6 @@ bool TrainList::removeCarriage(const string& code, int carriageNo) {
     if (!node) return false;
     delete node->data;
     train->carriages.removeNode(node);
-    ++structureRevision;
     return true;
 }
 
@@ -283,8 +274,6 @@ bool TrainList::addStopScheduleToTrain(const string& code, int stationID,
                 ? station->getKmMarker() <= previousStation->getKmMarker()
                 : station->getKmMarker() >= previousStation->getKmMarker())))) return false;
     if (!train->addSchedule(stationID, arrival, departure, track)) return false;
-    train->bumpScheduleRevision();
-    ++structureRevision;
     // Kiểm tra và tái điều phối ngay để mọi nơi gọi API đều được xử lý xung đột.
     resolveConflictAndScheduleSiding(stationList);
     return true;
@@ -316,8 +305,6 @@ bool TrainList::updateStopSchedule(const string& code, int stationID, int arriva
                 : station->getKmMarker() <= nextStation->getKmMarker())))) return false;
 
     *target->data = StopSchedule(stationID, arrival, departure, track);
-    train->bumpScheduleRevision();
-    ++structureRevision;
     return true;
 }
 
@@ -335,8 +322,6 @@ bool TrainList::removeStopSchedule(const string& code, int stationID) {
         next->data->plannedArrival -= dwell;
         next->data->plannedDeparture -= dwell;
     }
-    train->bumpScheduleRevision();
-    ++structureRevision;
     return true;
 }
 
@@ -355,11 +340,9 @@ bool TrainList::retireStation(int id, StationList& stations) {
             if (!node->data->pass) removeStopSchedule(train->getTrainCode(), id);
             delete node->data;
             train->schedule.removeNode(node);
-            train->bumpScheduleRevision();
             break;
         }
     }
-    ++structureRevision;
     resolveConflictAndScheduleSiding(&stations);
     return true;
 }
@@ -601,8 +584,7 @@ void TrainList::resolveConflictAndScheduleSiding(StationList* stationList) {
     };
     replay();
     int remaining = 32 * (events.size() + maintenanceCount + 1);
-    auto reschedule = [&](TrainNode* changed) {
-        changed->bumpScheduleRevision();
+    auto reschedule = [&]() {
         if (--remaining == 0) {
             // Lối thoát cho vòng chờ ở ga thiếu ray. Lập lịch tuần tự
             // sau mọi hạn chế, giữ nguyên giờ gốc trong dữ liệu đầu vào.
@@ -617,7 +599,6 @@ void TrainList::resolveConflictAndScheduleSiding(StationList* stationList) {
                 train->applyDelayPropagation(first->data->stationID,
                     max(0, freeAt - first->data->arrivalMinute));
                 freeAt = train->getTailSchedule()->data->departureMinute + max(HEADWAY, FOLLOWING_HEADWAY);
-                train->bumpScheduleRevision();
             }
             logStart = logCount = 0;
             addConflictLog("Không hội tụ, chuyển sang chạy tuần tự sau bảo trì");
@@ -678,7 +659,7 @@ void TrainList::resolveConflictAndScheduleSiding(StationList* stationList) {
                     current.stop->setTrackUsed(track);
                     addConflictLog("[Bảo trì] " + current.train->getTrainCode() +
                         " đổi sang ray " + to_string(track) + " tại " + name(current.stationID));
-                    reschedule(current.train);
+                    reschedule();
                     continue;
                 }
             }
@@ -689,7 +670,7 @@ void TrainList::resolveConflictAndScheduleSiding(StationList* stationList) {
             hold(current, wait, reason);
             addConflictLog("[Bảo trì] " + current.train->getTrainCode() +
                 " chờ " + to_string(wait) + " phút");
-            reschedule(current.train);
+            reschedule();
             continue;
         }
 
@@ -717,7 +698,7 @@ void TrainList::resolveConflictAndScheduleSiding(StationList* stationList) {
             if (delta && train->getHeadSchedule()->data != stop &&
                 train->getTailSchedule()->data != stop) {
                 train->applyDelayPropagation(current.stationID, delta, false);
-                reschedule(train);
+                reschedule();
                 continue;
             }
         }
@@ -783,7 +764,7 @@ void TrainList::resolveConflictAndScheduleSiding(StationList* stationList) {
                 (following ? " giữ giãn cách với " : " nhường ") +
                 priorityTrain->getTrainCode() + " +" + to_string(wait) + " phút");
         }
-        reschedule(yieldingTrain);
+        reschedule();
     }
 }
 

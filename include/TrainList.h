@@ -19,7 +19,6 @@ class TrainList {
 private:
     LinkedList<Train*> trains;
     HashMap<std::string, Train*, StringHash> trainsByCode;
-    unsigned long structureRevision;
 
     // Thay thế vector bằng Circular Buffer tĩnh (tối đa 8 thông báo)
     static const int MAX_LOGS = 8;
@@ -42,7 +41,6 @@ public:
 
     LinkedList<Train*>::Node* getHead() const;
     int getSize() const { return trains.getSize(); }
-    unsigned long getStructureRevision() const { return structureRevision; }
     bool addTrain(const std::string& code, int direction, int priority = -1);
     TrainNode* findTrainByCode(const std::string& code) const;
     bool updateTrain(const std::string& code, int direction, int priority,

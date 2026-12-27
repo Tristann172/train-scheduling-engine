@@ -8,8 +8,7 @@ class Train {
 public:
     Train(const std::string& code, int dir, int prio)
         : trainCode(code), direction(dir),
-          priority(prio > 0 ? prio : inferPriorityFromCode(code)),
-          scheduleRevision(0) {}
+          priority(prio > 0 ? prio : inferPriorityFromCode(code)) {}
 
     void transferOperationalDataTo(Train& target) {
         for (LinkedList<Carriage*>::Node* carriage = carriages.getHead();
@@ -23,7 +22,6 @@ public:
             target.schedule.pushBack(stop->data);
         }
         schedule.clear();
-        target.scheduleRevision = scheduleRevision;
     }
 
 public:
@@ -32,7 +30,6 @@ public:
     int priority;  // 1: Tau khach nhanh SE, 2: Tau thuong TN, 3: Tau hang
     LinkedList<Carriage*> carriages;
     LinkedList<StopSchedule*> schedule;
-    unsigned long scheduleRevision;
 
     static int inferPriorityFromCode(const std::string& code) {
         if (code.rfind("SE", 0) == 0) return 1; // Ưu tiên cao nhất: SE1, SE2, SE3, SE4...
@@ -82,12 +79,10 @@ public:
     LinkedList<Carriage*>::Node* getHeadCarriage() const { return carriages.getHead(); }
     LinkedList<StopSchedule*>::Node* getHeadSchedule() const { return schedule.getHead(); }
     LinkedList<StopSchedule*>::Node* getTailSchedule() const { return schedule.getTail(); }
-    unsigned long getScheduleRevision() const { return scheduleRevision; }
 
     // Setters
     void setPriority(int prio) { priority = prio; }
     void setDirection(int dir) { direction = dir; }
-    void bumpScheduleRevision() { ++scheduleRevision; }
 
     // Chèn toa xe độ phức tạp O(1)
     CarriageNode* addCarriage(int cNo, const std::string& type) {
